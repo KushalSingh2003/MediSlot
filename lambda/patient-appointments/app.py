@@ -13,6 +13,7 @@ import boto3
 import pymysql
 from botocore.exceptions import BotoCoreError, ClientError
 from pymysql.cursors import DictCursor
+from boto3.dynamodb.conditions import Key
 
 
 logger = logging.getLogger()
@@ -24,10 +25,13 @@ TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Kolkata"))
 
 IDEMPOTENCY_TABLE_NAME = os.environ["IDEMPOTENCY_TABLE_NAME"]
 EVENT_BUS_NAME = os.environ["EVENT_BUS_NAME"]
+WAITLIST_TABLE_NAME = os.environ["WAITLIST_TABLE_NAME"]
+
 
 IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 BOOKING_MAX_ATTEMPTS = 4
 OUTBOX_BATCH_SIZE = 10
+
 
 ssm = boto3.client("ssm")
 secretsmanager = boto3.client("secretsmanager")
@@ -36,6 +40,7 @@ events = boto3.client("events")
 cloudwatch = boto3.client("cloudwatch")
 
 idempotency_table = dynamodb.Table(IDEMPOTENCY_TABLE_NAME)
+waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
 
 
 class ApiError(Exception):
@@ -43,6 +48,10 @@ class ApiError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+class SlotFullError(ApiError):
+    def __init__(self, slot_id):
+        super().__init__(409, "This slot is full")
+        self.slot_id = slot_id
 
 
 def response(status_code, body):
@@ -535,6 +544,109 @@ def booking_response(connection, patient_id, key):
     if not existing:
         raise RuntimeError("Committed appointment could not be loaded")
     return appointment_body(existing)
+def get_patient_waitlist_entries(patient_id):
+    """
+    Get all waitlist entries for a patient using patient-index.
+    """
+    entries = []
+    last_evaluated_key = None
+
+    while True:
+        query_params = {
+            "IndexName": "patient-index",
+            "KeyConditionExpression": Key("patient_id").eq(patient_id)
+        }
+
+        if last_evaluated_key:
+            query_params["ExclusiveStartKey"] = last_evaluated_key
+
+        result = waitlist_table.query(**query_params)
+
+        entries.extend(result.get("Items", []))
+        last_evaluated_key = result.get("LastEvaluatedKey")
+
+        if not last_evaluated_key:
+            break
+
+    return entries
+
+
+
+def add_patient_to_waitlist(patient_id, slot_id):
+    """
+    Add a patient to the waitlist for a full appointment slot.
+    Patients can have multiple active waitlist entries.
+    Duplicate entries for the same slot are prevented.
+    """
+
+    logger.info(
+        "Checking waitlist eligibility. patient_id=%s slot_id=%s",
+        patient_id,
+        slot_id
+    )
+
+    entries = get_patient_waitlist_entries(patient_id)
+
+    # Avoid adding the same patient to the same slot twice.
+    for entry in entries:
+        if (
+            str(entry.get("slot_id")) == str(slot_id)
+            and entry.get("status", "WAITING") == "WAITING"
+        ):
+            logger.info(
+                "Patient is already on this waitlist. patient_id=%s slot_id=%s",
+                patient_id,
+                slot_id
+            )
+
+            return {
+                "waitlist_id": entry.get("waitlist_id"),
+                "slot_id": slot_id,
+                "status": "WAITING",
+                "message": "You are already on the waitlist for this slot"
+            }
+
+    waitlist_id = str(uuid.uuid4())
+
+    # ISO UTC timestamp gives a sortable join time.
+    joined_key = (
+        datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        + "#"
+        + waitlist_id
+    )
+
+    item = {
+        "slot_id": str(slot_id),
+        "joined_key": joined_key,
+        "waitlist_id": waitlist_id,
+        "patient_id": str(patient_id),
+        "status": "WAITING",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    waitlist_table.put_item(
+        Item=item,
+        ConditionExpression=(
+            "attribute_not_exists(slot_id) "
+            "AND attribute_not_exists(joined_key)"
+        )
+    )
+
+    logger.info(
+        "Patient added to waitlist. patient_id=%s slot_id=%s waitlist_id=%s",
+        patient_id,
+        slot_id,
+        waitlist_id
+    )
+
+    metric("WaitlistJoined", 1)
+
+    return {
+        "waitlist_id": waitlist_id,
+        "slot_id": slot_id,
+        "status": "WAITING",
+        "message": "The slot is full. You have been added to the waitlist"
+    }
 
 
 def book_appointment(connection, patient_id, slot_id, key):
@@ -587,21 +699,36 @@ def book_appointment(connection, patient_id, slot_id, key):
                 if appointment_start <= datetime.now(TIMEZONE):
                     raise ApiError(409, "This slot is in the past")
 
+                # If the slot has reached its capacity, send the patient to the waitlist.
                 if (
-                    slot["status"] != "AVAILABLE"
+                    slot["status"] == "FULL"
                     or slot["booked_count"] >= slot["capacity"]
                 ):
-                    raise ApiError(409, "This slot is full or unavailable")
+                    logger.info(
+                        "Requested slot is full. patient_id=%s slot_id=%s",
+                        patient_id,
+                        slot_id
+                    )
+                    raise SlotFullError(slot_id)
+
+                # A slot that is unavailable for another reason should not
+                # automatically add the patient to the waitlist.
+                if slot["status"] != "AVAILABLE":
+                    raise ApiError(409, "This slot is currently unavailable")
 
                 cursor.execute(
                     """
                     UPDATE appointment_slot
                     SET booked_count = booked_count + 1,
+                        status = CASE
+                            WHEN booked_count + 1 >= capacity THEN 'FULL'
+                            ELSE 'AVAILABLE'
+                        END,
                         version = version + 1
                     WHERE slot_id = %s
-                      AND version = %s
-                      AND status = 'AVAILABLE'
-                      AND booked_count < capacity
+                        AND version = %s
+                        AND status = 'AVAILABLE'
+                        AND booked_count < capacity
                     """,
                     (slot_id, slot["version"]),
                 )
@@ -675,30 +802,42 @@ def book_appointment(connection, patient_id, slot_id, key):
                 (slot_id,),
             )
             current = cursor.fetchone()
+            if not current:
+                raise ApiError(404, "Slot not found")
 
-        if (
-            not current
-            or current["status"] != "AVAILABLE"
-            or current["booked_count"] >= current["capacity"]
-        ):
-            raise ApiError(409, "This slot is full or unavailable")
+            if (
+                current["status"] == "FULL"
+                or current["booked_count"] >= current["capacity"]
+            ):
+                raise SlotFullError(slot_id)
+
+            if current["status"] != "AVAILABLE":
+                raise ApiError(409, "This slot is currently unavailable")
+
+        
 
         raise ApiError(409, "Booking contention; retry using the same key")
 
     raise ApiError(409, "Unable to reserve this slot")
 
 
+
 def handle_booking(event, patient_id, connection):
     slot_id = parse_slot_id(event)
-    key = validate_idempotency_key(event) # validate the idempotency key from the request header
-    fingerprint = request_fingerprint(slot_id) # it helps us bind an idepotnecy key to a sepecific slot_id, so that if the same key is used for a different slot_id, we can detect it and return an error
-    logger.info("Booking request received. patient_id=%s slot_id=%s key=%s",
-                patient_id, slot_id, short_key(key))
+    key = validate_idempotency_key(event)
+    fingerprint = request_fingerprint(slot_id)
+
+    logger.info(
+        "Booking request received. patient_id=%s slot_id=%s key=%s",
+        patient_id,
+        slot_id,
+        short_key(key)
+    )
 
     claim_status, item = claim_idempotency(
         key,
         patient_id,
-        fingerprint,
+        fingerprint
     )
 
     if claim_status == "COMPLETED":
@@ -708,41 +847,124 @@ def handle_booking(event, patient_id, connection):
         recovered = recover_idempotent_booking(
             connection,
             key,
-            patient_id,
+            patient_id
         )
+
         if recovered:
             return recovered
+
         return response(
             409,
-            {"message": "This booking request is still processing; retry with the same key"},
+            {
+                "message": (
+                    "This booking request is still processing; "
+                    "retry with the same key"
+                )
+            }
         )
 
     try:
-        body = book_appointment(connection, patient_id, slot_id, key)
+        body = book_appointment(
+            connection,
+            patient_id,
+            slot_id,
+            key
+        )
+
         complete_idempotency(key, 201, body)
         return response(201, body)
 
+    except SlotFullError:
+        logger.info(
+            "Booking redirected to waitlist. patient_id=%s slot_id=%s",
+            patient_id,
+            slot_id
+        )
+
+        try:
+            waitlist_result = add_patient_to_waitlist(
+                patient_id,
+                slot_id
+            )
+
+            body = {
+                "message": waitlist_result["message"],
+                "waitlist_id": waitlist_result["waitlist_id"],
+                "slot_id": slot_id,
+                "status": waitlist_result["status"]
+            }
+
+            complete_idempotency(key, 202, body)
+            return response(202, body)
+
+        except ApiError as waitlist_error:
+            body = {"message": waitlist_error.message}
+
+            complete_idempotency(
+                key,
+                waitlist_error.status_code,
+                body
+            )
+
+            return response(
+                waitlist_error.status_code,
+                body
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to add patient to waitlist. "
+                "patient_id=%s slot_id=%s",
+                patient_id,
+                slot_id
+            )
+
+            mark_idempotency_retryable(key)
+
+            return response(
+                500,
+                {
+                    "message": (
+                        "Unable to add you to the waitlist. "
+                        "Please retry using the same Idempotency-Key"
+                    )
+                }
+            )
+
     except ApiError as exc:
-        logger.warning("Booking rejected. status=%s message=%s slot_id=%s key=%s",
-                       exc.status_code, exc.message, slot_id, short_key(key))
+        logger.warning(
+            "Booking rejected. status=%s message=%s slot_id=%s key=%s",
+            exc.status_code,
+            exc.message,
+            slot_id,
+            short_key(key)
+        )
+
         body = {"message": exc.message}
         complete_idempotency(key, exc.status_code, body)
+
         return response(exc.status_code, body)
 
     except Exception:
-        logger.error("Booking failed unexpectedly; attempting recovery. slot_id=%s key=%s",
-                     slot_id, short_key(key))
-        # The RDS transaction rolled back, or its result can be recovered
-        # by querying the unique booking_reference on the next retry.
+        logger.exception(
+            "Booking failed unexpectedly; attempting recovery. "
+            "slot_id=%s key=%s",
+            slot_id,
+            short_key(key)
+        )
+
         recovered = recover_idempotent_booking(
             connection,
             key,
-            patient_id,
+            patient_id
         )
+
         if recovered:
             return recovered
+
         mark_idempotency_retryable(key)
         raise
+
 
 
 def list_appointments(connection, patient_id):
@@ -910,6 +1132,10 @@ def cancel_appointment(connection, patient_id, appointment_id):
                 """
                 UPDATE appointment_slot
                 SET booked_count = booked_count - 1,
+                    status = CASE
+                        WHEN booked_count - 1 < capacity THEN 'AVAILABLE'
+                        ELSE status
+                    END,
                     version = version + 1
                 WHERE slot_id = %s
                   AND booked_count > 0

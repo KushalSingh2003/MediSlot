@@ -191,30 +191,55 @@ def book_appointment(slot_id):
 
     data = _response_data(api_response)
 
+    
+    # Booking successful
     if api_response.status_code in (200, 201):
         appointment = data.get("appointment", data)
         appointment_id = appointment.get("appointment_id")
 
-        flash("Appointment booked successfully.", "success")
+        flash(
+            "Appointment booked successfully.",
+            "success"
+        )
+
         if appointment_id:
             return redirect(
                 url_for(
                     "patient.appointment_detail",
-                    appointment_id=appointment_id,
+                    appointment_id=appointment_id
                 )
             )
+
         return redirect(url_for("patient.appointments"))
 
-    flash(
-        _api_message(api_response, "Unable to book this slot."),
-        "danger",
-    )
-    # Keep the same key if the patient retries this same attempt.
-    return render_template(
-        "patient_booking_confirm.html",
-        slot_id=slot_id,
-        idempotency_key=idempotency_key,
-    )
+    # Slot is full, but patient was successfully added to waitlist
+    elif api_response.status_code == 202:
+        flash(
+            "This slot is fully booked. You have been successfully "
+            "added to the waiting list for this slot. "
+            "We will notify you if an appointment becomes available.",
+            "success"
+        )
+
+        return redirect(url_for("patient.appointments"))
+
+    # Other booking errors
+    else:
+        flash(
+            _api_message(
+                api_response,
+                "Unable to book this slot."
+            ),
+            "danger"
+        )
+
+        # Preserve the same idempotency key for retrying this attempt.
+        return render_template(
+            "patient_booking_confirm.html",
+            slot_id=slot_id,
+            idempotency_key=idempotency_key
+        )
+
 
 
 @patient_bp.route("/appointments")

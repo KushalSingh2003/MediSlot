@@ -1090,6 +1090,17 @@ Resources:
             - dynamodb:UpdateItem
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+          - Sid: ManagePatientWaitlist
+            Effect: Allow
+            Action:
+            - dynamodb:Query
+            - dynamodb:PutItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+            - Fn::Sub:
+                - '${WaitlistTableArn}/index/*'
+                - WaitlistTableArn:
+                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
   
   # ==========================================================================
   # Reschedule and Waitlist Lambda

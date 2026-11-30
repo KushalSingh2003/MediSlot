@@ -980,6 +980,9 @@ Resources:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+          
       VpcConfig:
         SubnetIds: !Split
           - ','
