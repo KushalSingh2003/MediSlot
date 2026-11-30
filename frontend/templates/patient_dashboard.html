@@ -998,6 +998,10 @@
     <a class="side-link" style="--n: 1" href="{{ url_for('patient.appointments') }}">
         <span class="ico">📅</span> Appointments
     </a>
+    <a class="side-link" style="--n: 2"
+   href="{{ url_for('patient.waitlists') }}">
+    <span class="ico">📋</span> My Waitlists
+</a>
     <a class="side-link" style="--n: 2" href="{{ url_for('patient.refunds') }}">
         <span class="ico">💳</span> Refunds
     </a>
@@ -1007,7 +1011,7 @@
     <form method="post"
       action="{{ url_for('patient.logout') }}"
       class="side-link logout"
-      style="--n: 4; margin: 0;">
+      style="--n: 5; margin: 0;">
     <button type="submit"
             style="width: 100%; border: 0; background: transparent;
                    color: inherit; text-align: left; cursor: pointer;
@@ -1176,11 +1180,26 @@
                             </div>
                         </div>
                     </div>
+                <div class="d-flex flex-column gap-2 mt-auto">
 
-                    <a class="btn btn-outline-primary mt-auto"
-                       href="{{ url_for('patient.doctor_detail', doctor_id=doctor.doctor_id) }}">
-                        View profile &amp; slots
-                    </a>
+    <a class="btn btn-outline-primary"
+       href="{{ url_for(
+           'patient.doctor_detail',
+           doctor_id=doctor.doctor_id
+       ) }}">
+        View profile &amp; slots
+    </a>
+
+    <a class="btn btn-outline-primary"
+       href="{{ url_for(
+           'patient.waitlist_schedule',
+           doctor_id=doctor.doctor_id
+       ) }}">
+        📅 View Waitlist Schedule
+    </a>
+
+</div>
+                    
                 </div>
             </div>
         {% else %}

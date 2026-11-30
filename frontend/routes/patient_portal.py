@@ -4,6 +4,7 @@ import requests
 import uuid
 from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
 from services.api_client import APIClient
+from datetime import date, datetime
 
 patient_bp = Blueprint("patient", __name__, url_prefix="/patient")
 
@@ -210,7 +211,7 @@ def book_appointment(slot_id):
                 )
             )
 
-        return redirect(url_for("patient.appointments"))
+        return redirect(url_for("patient.waitlists"))
 
     # Slot is full, but patient was successfully added to waitlist
     # Slot is full and the patient was added to the waitlist,
@@ -390,3 +391,142 @@ def logout():
         except requests.RequestException: current_app.logger.warning("Patient logout API could not be reached")
     session.clear()
     return redirect(url_for("patient.login"))
+@patient_bp.route("/waitlists")
+@patient_login_required
+def waitlists():
+    try:
+        api_response = APIClient.request(
+            "GET",
+            "/patients/me/waitlists"
+        )
+
+    except requests.RequestException:
+        current_app.logger.exception(
+            "Could not load patient waitlists"
+        )
+        flash("Unable to connect to MediSlot.", "danger")
+        return render_template(
+            "patient_waitlists.html",
+            waitlists=[]
+        )
+
+    data = _response_data(api_response)
+
+    if api_response.status_code != 200:
+        flash(
+            _api_message(
+                api_response,
+                "Unable to load your waitlists."
+            ),
+            "danger"
+        )
+        entries = []
+    else:
+        entries = data.get("waitlists", [])
+
+    return render_template(
+        "patient_waitlists.html",
+        waitlists=entries
+    )
+@patient_bp.route(
+    "/waitlists/<waitlist_id>/delete",
+    methods=["POST"]
+)
+@patient_login_required
+def delete_waitlist(waitlist_id):
+    try:
+        api_response = APIClient.request(
+            "DELETE",
+            f"/patients/me/waitlists/{waitlist_id}"
+        )
+
+    except requests.RequestException:
+        current_app.logger.exception(
+            "Could not delete patient waitlist entry"
+        )
+        flash(
+            "Unable to confirm waitlist removal. Please check your waitlists.",
+            "warning"
+        )
+        return redirect(url_for("patient.waitlists"))
+
+    data = _response_data(api_response)
+
+    if api_response.status_code == 200:
+        flash(
+            data.get(
+                "message",
+                "Waitlist entry removed successfully."
+            ),
+            "success"
+        )
+    else:
+        flash(
+            _api_message(
+                api_response,
+                "Unable to remove waitlist entry."
+            ),
+            "danger"
+        )
+
+    return redirect(url_for("patient.waitlists"))
+@patient_bp.route("/waitlist/doctors/<doctor_id>")
+@patient_login_required
+def waitlist_schedule(doctor_id):
+
+    selected_date = request.args.get(
+        "date",
+        date.today().isoformat()
+    )
+
+    # Validate selected date
+    try:
+        datetime.strptime(selected_date, "%Y-%m-%d")
+    except ValueError:
+        flash("Invalid date. Please select a valid date.", "danger")
+        return redirect(url_for("patient.dashboard"))
+
+    try:
+        # Fetch doctor details
+        doctor_response = APIClient.request(
+            "GET",
+            f"/doctors/{doctor_id}",
+            authenticated=False
+        )
+
+        if doctor_response.status_code != 200:
+            flash("Unable to find doctor.", "danger")
+            return redirect(url_for("patient.dashboard"))
+
+        doctor = doctor_response.json().get("doctor")
+
+        # Fetch doctor's schedule for selected date
+        slots_response = APIClient.request(
+            "GET",
+            f"/doctors/{doctor_id}/slots",
+            authenticated=False,
+            params={
+                "from": selected_date,
+                "to": selected_date
+            }
+        )
+
+        if slots_response.status_code != 200:
+            flash("Unable to load doctor's schedule.", "danger")
+            slots = []
+        else:
+            slots = slots_response.json().get("slots", [])
+
+        return render_template(
+            "patient_waitlist_schedule.html",
+            doctor=doctor,
+            slots=slots,
+            selected_date=selected_date
+        )
+
+    except requests.RequestException:
+        current_app.logger.exception(
+            "Unable to load waitlist schedule"
+        )
+        flash("Unable to connect to MediSlot.", "danger")
+        return redirect(url_for("patient.dashboard"))

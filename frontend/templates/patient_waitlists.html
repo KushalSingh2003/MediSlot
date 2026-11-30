@@ -1,0 +1,103 @@
+
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container mt-4">
+
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h2>My Waitlists</h2>
+            <p class="text-muted">
+                View and manage your active waitlist registrations.
+            </p>
+        </div>
+    </div>
+
+    {% if waitlists %}
+
+        <div class="row">
+
+            {% for item in waitlists %}
+
+                <div class="col-md-6 mb-3">
+
+                    <div class="card shadow-sm h-100">
+                        <div class="card-body">
+
+                            <h5 class="card-title">
+                                Waitlist Entry
+                            </h5>
+
+                            <p>
+                                <strong>Waitlist ID:</strong>
+                                {{ item.waitlist_id }}
+                            </p>
+
+                            <p>
+                                <strong>Slot ID:</strong>
+                                {{ item.slot_id }}
+                            </p>
+
+                            <p>
+                                <strong>Joined At:</strong>
+                                {{ item.joined_at }}
+                            </p>
+
+                            <p>
+                                <strong>Status:</strong>
+
+                                {% if item.status == "WAITING" %}
+                                    <span class="badge bg-warning text-dark">
+                                        WAITING
+                                    </span>
+                                {% elif item.status == "OFFERED" %}
+                                    <span class="badge bg-success">
+                                        OFFERED
+                                    </span>
+                                {% else %}
+                                    <span class="badge bg-secondary">
+                                        {{ item.status }}
+                                    </span>
+                                {% endif %}
+
+                            </p>
+
+                            {% if item.status == "WAITING" %}
+                                <form method="POST"
+                                      action="{{ url_for(
+                                          'patient.delete_waitlist',
+                                          waitlist_id=item.waitlist_id
+                                      ) }}"
+                                      onsubmit="return confirm(
+                                          'Are you sure you want to leave this waitlist?'
+                                      );">
+
+                                    <button type="submit"
+                                            class="btn btn-danger btn-sm">
+                                        Remove from Waitlist
+                                    </button>
+
+                                </form>
+                            {% endif %}
+
+                        </div>
+                    </div>
+
+                </div>
+
+            {% endfor %}
+
+        </div>
+
+    {% else %}
+
+        <div class="alert alert-info">
+            You have not joined any waitlists yet.
+        </div>
+
+    {% endif %}
+
+</div>
+
+{% endblock %}
