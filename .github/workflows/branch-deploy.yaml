@@ -154,78 +154,82 @@ jobs:
   # IAM STACK
   # ==========================================================
   
-  deploy-iam:
-    needs: deploy-data
-    runs-on: ubuntu-latest
-    environment: ${{ vars.DEPLOY_ENV }}
+  
+deploy-iam:
+  needs: deploy-data
+  runs-on: ubuntu-latest
+  environment: ${{ vars.DEPLOY_ENV }}
 
-    steps:
-      - uses: actions/checkout@v4
+  steps:
+    - uses: actions/checkout@v4
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+        aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Upload IAM Template to S3
-        shell: bash
-        run: |
-          set -euo pipefail
+    - name: Upload IAM Template to S3
+      shell: bash
+      run: |
+        set -euo pipefail
 
-          TEMPLATE_KEY="cloudformation/iam-stack-${DEPLOY_ENV}.yaml"
+        : "${LAMBDA_BUCKET:?LAMBDA_BUCKET is not set}"
 
-          aws s3 cp cloudformation/iam-stack.yaml \
-            "s3://${ARTIFACT_BUCKET}/${TEMPLATE_KEY}" \
-            --region "$AWS_REGION"
+        TEMPLATE_KEY="cloudformation/iam-stack-${DEPLOY_ENV}.yaml"
 
-          echo "IAM_TEMPLATE_URL=https://${ARTIFACT_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${TEMPLATE_KEY}" >> "$GITHUB_ENV"
+        aws s3 cp cloudformation/iam-stack.yaml \
+          "s3://${LAMBDA_BUCKET}/${TEMPLATE_KEY}" \
+          --region "$AWS_REGION"
 
-      - name: Validate IAM Stack
-        shell: bash
-        run: |
-          set -euo pipefail
+        echo "IAM_TEMPLATE_URL=https://${LAMBDA_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${TEMPLATE_KEY}" >> "$GITHUB_ENV"
 
-          aws cloudformation validate-template \
-            --template-url "$IAM_TEMPLATE_URL" \
-            --region "$AWS_REGION"
+    - name: Validate IAM Stack
+      shell: bash
+      run: |
+        set -euo pipefail
 
-      - name: Deploy IAM Stack
-        shell: bash
-        run: |
-          set -euo pipefail
+        aws cloudformation validate-template \
+          --template-url "$IAM_TEMPLATE_URL" \
+          --region "$AWS_REGION"
 
-          aws cloudformation deploy \
-            --template-file cloudformation/iam-stack.yaml \
-            --stack-name "medislot-${DEPLOY_ENV}-iam" \
-            --s3-bucket "$ARTIFACT_BUCKET" \
-            --s3-prefix cloudformation \
-            --parameter-overrides \
-              "Env=${DEPLOY_ENV}" \
-              "ProjectName=medislot" \
-            --capabilities CAPABILITY_NAMED_IAM \
-            --no-fail-on-empty-changeset \
-            --region "$AWS_REGION"
+    - name: Deploy IAM Stack
+      shell: bash
+      run: |
+        set -euo pipefail
 
-      - name: Verify Doctor Profile Role Export
-        shell: bash
-        run: |
-          set -euo pipefail
+        aws cloudformation deploy \
+          --template-file cloudformation/iam-stack.yaml \
+          --stack-name "medislot-${DEPLOY_ENV}-iam" \
+          --s3-bucket "$LAMBDA_BUCKET" \
+          --s3-prefix cloudformation \
+          --parameter-overrides \
+            "Env=${DEPLOY_ENV}" \
+            "ProjectName=medislot" \
+          --capabilities CAPABILITY_NAMED_IAM \
+          --no-fail-on-empty-changeset \
+          --region "$AWS_REGION"
 
-          EXPORT_NAME="medislot-${DEPLOY_ENV}-iam-DoctorProfileRoleArn"
+    - name: Verify Doctor Profile Role Export
+      shell: bash
+      run: |
+        set -euo pipefail
 
-          EXPORT_VALUE=$(aws cloudformation list-exports \
-            --region "$AWS_REGION" \
-            --query "Exports[?Name=='${EXPORT_NAME}'].Value" \
-            --output text)
+        EXPORT_NAME="medislot-${DEPLOY_ENV}-iam-DoctorProfileRoleArn"
 
-          if [[ -z "$EXPORT_VALUE" || "$EXPORT_VALUE" == "None" ]]; then
-            echo "Missing CloudFormation export: ${EXPORT_NAME}"
-            exit 1
-          fi
+        EXPORT_VALUE=$(aws cloudformation list-exports \
+          --region "$AWS_REGION" \
+          --query "Exports[?Name=='${EXPORT_NAME}'].Value" \
+          --output text)
 
-          echo "Verified export: ${EXPORT_NAME}"
-          echo "Role ARN: ${EXPORT_VALUE}"
+        if [[ -z "$EXPORT_VALUE" || "$EXPORT_VALUE" == "None" ]]; then
+          echo "Missing CloudFormation export: ${EXPORT_NAME}"
+          exit 1
+        fi
+
+        echo "Verified export: ${EXPORT_NAME}"
+        echo "Role ARN: ${EXPORT_VALUE}"
+
 
           
   package-lambdas:
