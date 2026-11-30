@@ -223,7 +223,7 @@ def slot_availability(cur, doctor_id, q):
                 slot_date > CURRENT_DATE
                 OR (slot_date = CURRENT_DATE AND start_time > CURRENT_TIME)
             )
-            AND status IN ('AVAILABLE', 'BOOKED')
+            AND status IN ('AVAILABLE', 'FULL')
         """
     args = [doctor_id, start_date, end_date]
     if q.get("consultationTypeId"):
