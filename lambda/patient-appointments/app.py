@@ -459,20 +459,29 @@ def recover_idempotent_waitlist(key, patient_id, slot_id):
             str(entry.get("slot_id")) == str(slot_id)
             and entry.get("status", "WAITING") in ("WAITING", "OFFERED")
         ):
-            logger.info(
-                "Patient is already on this waitlist. patient_id=%s slot_id=%s status=%s",
-                patient_id,
-                slot_id,
-                entry.get("status")
-            )
-
-            return {
+            body = {
+                "message": "You are already on the waitlist for this slot",
                 "waitlist_id": entry.get("waitlist_id"),
                 "slot_id": slot_id,
-                "status": entry.get("status"),
-                "message": "You are already on the waitlist for this slot"
+                "status": entry.get("status", "WAITING")
             }
 
+            # Mark the idempotency request as completed.
+            complete_idempotency(key, 202, body)
+
+            logger.info(
+                "Recovered waitlist registration. "
+                "key=%s patient_id=%s slot_id=%s waitlist_id=%s",
+                short_key(key),
+                patient_id,
+                slot_id,
+                entry.get("waitlist_id")
+            )
+
+            # Return a proper API Gateway response.
+            return response(202, body)
+
+    return None
 
 
 def insert_outbox_event(cursor, detail_type, detail):
