@@ -1210,6 +1210,14 @@ Resources:
             Condition:
               StringEquals:
                 cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
+          - Sid: Access Reschedule claims table
+            Effect: Allow
+            Action:
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+            Resource:
+              - !ImportValue
+                Fn::Sub: '${ProjectName}-${Env}-RescheduleClaimsTableArn'
 
 
 Outputs:

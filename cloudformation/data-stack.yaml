@@ -471,3 +471,8 @@ Outputs:
     Value: !GetAtt WaitlistTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-WaitlistTableArn'
+  RescheduleClaimsTableArn:
+    Description: ARN of the Reschedule Claims DynamoDB table
+    Value: !GetAtt RescheduleClaimsTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RescheduleClaimsTableArn'
