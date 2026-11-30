@@ -1090,6 +1090,116 @@ Resources:
             - dynamodb:UpdateItem
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+  
+  # ==========================================================================
+  # Reschedule and Waitlist Lambda
+  # RDS configuration read, waitlist read/delete, idempotency,
+  # EventBridge publishing, CloudWatch logs and metrics.
+  # ==========================================================================
+  RescheduleWaitlistRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+        - id: W28
+          reason: Explicit role name is required for cross-stack references.
+
+    Properties:
+      RoleName: !Sub '${ProjectName}-${Env}-reschedule-waitlist-role'
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+
+      Policies:
+      - PolicyName: reschedule-waitlist-access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+
+          # 1. CloudWatch Logs
+          - Sid: Logs
+            Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+            - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist:*'
+
+          # 2. Read RDS connection parameters from SSM
+          - Sid: ReadDatabaseSettings
+            Effect: Allow
+            Action:
+            - ssm:GetParameter
+            - ssm:GetParameters
+            Resource:
+            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/endpoint'
+            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/port'
+            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/name'
+            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/username'
+            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/secret-arn'
+
+          # 3. Retrieve RDS credentials from Secrets Manager
+          - Sid: ReadDatabaseSecret
+            Effect: Allow
+            Action:
+            - secretsmanager:GetSecretValue
+            Resource:
+              Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+
+          # 4. Read and remove patient waitlist entries
+          - Sid: WaitlistTableAccess
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+            - dynamodb:DeleteItem
+            Resource:
+            - !Sub
+              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}'
+              - TableName:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+
+            - !Sub
+              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
+              - TableName:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+
+          # 5. Idempotency table access
+          - Sid: ManageIdempotency
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+
+          # 6. Publish appointment events to EventBridge
+          - Sid: PublishAppointmentEvents
+            Effect: Allow
+            Action:
+            - events:PutEvents
+            Resource:
+              Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+
+          # 7. Publish CloudWatch custom metrics
+          - Sid: PublishAppointmentMetrics
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
+
 
 Outputs:
   AuthRegisterRoleArn:
@@ -1179,3 +1289,8 @@ Outputs:
     Value: !GetAtt PatientAppointmentsRole.Arn
     Export:
       Name: !Sub '${AWS::StackName}-PatientAppointmentsRoleArn'
+  RescheduleWaitlistRoleArn:
+    Description: IAM role ARN for Reschedule and Waitlist Lambda
+    Value: !GetAtt RescheduleWaitlistRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RescheduleWaitlistRoleArn'

@@ -260,7 +260,8 @@ jobs:
             slot-template-admin \
             slot-materializer \
             doctor-shift \
-            patient-appointments
+            patient-appointments \
+            reschedule-waitlist
           do
             test -f "lambda/${function}/app.py" || {
               echo "Missing lambda/${function}/app.py"
@@ -319,7 +320,8 @@ jobs:
             slot-template-admin \
             slot-materializer \
             doctor-shift \
-            patient-appointments
+            patient-appointments \
+            reschedule-waitlist
           do
             (
               cd "lambda/${function}"
@@ -371,7 +373,8 @@ jobs:
             slot-template-admin \
             slot-materializer \
             doctor-shift \
-            patient-appointments
+            patient-appointments \
+            reschedule-waitlist
           do
             aws s3 cp \
               "$RUNNER_TEMP/${artifact}.zip" \
@@ -492,7 +495,8 @@ jobs:
             slot-template-admin \
             slot-materializer \
             doctor-shift \
-            patient-appointments
+            patient-appointments \
+            reschedule-waitlist
           do
             echo "Checking ${artifact}.zip"
             aws s3api head-object \
