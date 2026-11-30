@@ -872,18 +872,21 @@
         </div>
 
         {% if status == 'FULLY_BOOKED' %}
-            <span class="badge bg-danger">Fully booked</span>
-        {% elif status == 'PARTIALLY_BOOKED' %}
-            <a class="btn-book"
-               href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
-                Book slot
-            </a>
-        {% else %}
-            <a class="btn-book"
-               href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
-                Book slot
-            </a>
-        {% endif %}
+    <a class="btn-book btn-waitlist"
+       href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
+        Join Waitlist
+    </a>
+{% elif status == 'PARTIALLY_BOOKED' %}
+    <a class="btn-book"
+       href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
+        Book slot
+    </a>
+{% else %}
+    <a class="btn-book"
+       href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
+        Book slot
+    </a>
+{% endif %}
     </div>
 {% endfor %}
 

@@ -224,24 +224,67 @@ def metric(name, value=1, dimensions=None):
         logger.exception("Could not publish metric %s", name)
 
 
+
 def complete_idempotency(key, status_code, body):
-    idempotency_table.update_item(
-        Key={"idem_key": key},
-        UpdateExpression=(
-            "SET #status = :completed, "
-            "response_status = :response_status, "
-            "response_body = :response_body, "
-            "updated_at = :updated_at"
-        ),
-        ExpressionAttributeNames={"#status": "status"},
-        ExpressionAttributeValues={
-            ":completed": "COMPLETED",
-            ":response_status": status_code,
-            ":response_body": json.dumps(body, default=str),
-            ":updated_at": int(time.time()),
-        },
-    )
-    logger.info("Idempotency completed. key=%s response_status=%s", short_key(key), status_code)
+    try:
+        idempotency_table.update_item(
+            Key={"idem_key": key},
+            UpdateExpression=(
+                "SET #status = :completed, "
+                "response_status = :response_status, "
+                "response_body = :response_body, "
+                "updated_at = :updated_at"
+            ),
+            ConditionExpression="#status IN (:in_progress, :retryable)",
+            ExpressionAttributeNames={
+                "#status": "status"
+            },
+            ExpressionAttributeValues={
+                ":completed": "COMPLETED",
+                ":in_progress": "IN_PROGRESS",
+                ":retryable": "RETRYABLE",
+                ":response_status": status_code,
+                ":response_body": json.dumps(body, default=str),
+                ":updated_at": int(time.time())
+            }
+        )
+
+        logger.info(
+            "Idempotency completed. key=%s response_status=%s",
+            short_key(key),
+            status_code
+        )
+
+    except ClientError as exc:
+        error_code = exc.response["Error"]["Code"]
+
+        if error_code == "ConditionalCheckFailedException":
+            existing = idempotency_table.get_item(
+                Key={"idem_key": key},
+                ConsistentRead=True
+            ).get("Item")
+
+            # Another execution may already have completed this request.
+            if existing and existing.get("status") == "COMPLETED":
+                logger.info(
+                    "Idempotency was already completed. key=%s",
+                    short_key(key)
+                )
+                return
+
+        logger.exception(
+            "Could not complete idempotency record. key=%s",
+            short_key(key)
+        )
+        raise
+
+    except BotoCoreError:
+        logger.exception(
+            "DynamoDB error while completing idempotency. key=%s",
+            short_key(key)
+        )
+        raise
+
 
 
 def mark_idempotency_retryable(key):
@@ -402,6 +445,42 @@ def recover_idempotent_booking(connection, key, patient_id):
     complete_idempotency(key, 201, body)
     logger.info("Recovered committed booking. key=%s appointment_id=%s", short_key(key), existing["appointment_id"])
     return response(201, body)
+
+def recover_idempotent_waitlist(key, patient_id, slot_id):
+    """
+    Recover a waitlist registration when the idempotency
+    record is still IN_PROGRESS.
+    """
+
+    entries = get_patient_waitlist_entries(patient_id)
+
+    for entry in entries:
+        if (
+            str(entry.get("slot_id")) == str(slot_id)
+            and entry.get("status") == "WAITING"
+        ):
+            body = {
+                "message": "You are already on the waitlist for this slot",
+                "waitlist_id": entry.get("waitlist_id"),
+                "slot_id": slot_id,
+                "status": "WAITING"
+            }
+
+            complete_idempotency(key, 202, body)
+
+            logger.info(
+                "Recovered waitlist registration. "
+                "key=%s patient_id=%s slot_id=%s waitlist_id=%s",
+                short_key(key),
+                patient_id,
+                slot_id,
+                entry.get("waitlist_id")
+            )
+
+            return response(202, body)
+
+    return None
+
 
 
 def insert_outbox_event(cursor, detail_type, detail):
@@ -843,7 +922,9 @@ def handle_booking(event, patient_id, connection):
     if claim_status == "COMPLETED":
         return replay_response(item)
 
+    
     if claim_status == "IN_PROGRESS":
+        # First check whether the appointment was committed.
         recovered = recover_idempotent_booking(
             connection,
             key,
@@ -853,6 +934,18 @@ def handle_booking(event, patient_id, connection):
         if recovered:
             return recovered
 
+        # If no appointment exists, check whether the patient
+        # was successfully added to the waitlist.
+        recovered_waitlist = recover_idempotent_waitlist(
+            key,
+            patient_id,
+            slot_id
+        )
+
+        if recovered_waitlist:
+            return recovered_waitlist
+
+        # Neither operation has completed yet.
         return response(
             409,
             {
@@ -862,6 +955,7 @@ def handle_booking(event, patient_id, connection):
                 )
             }
         )
+
 
     try:
         body = book_appointment(
