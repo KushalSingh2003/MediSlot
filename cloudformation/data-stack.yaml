@@ -466,3 +466,8 @@ Outputs:
     Value: !GetAtt IdempotencyTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-IdempotencyTableArn'
+  WaitlistTableArn:
+    Description: ARN of the patient waitlist DynamoDB table
+    Value: !GetAtt WaitlistTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-WaitlistTableArn'
