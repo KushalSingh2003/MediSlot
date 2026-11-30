@@ -1,61 +1,36 @@
 {% extends "base.html" %}
 {% block title %}Confirm Appointment | MediSlot{% endblock %}
 {% block content %}
-<!-- ===== Page loader (paste-anywhere block) ===== -->
+
+<!-- ===== Page Loader ===== -->
 <style>
   #msLoader {
-    position: fixed;
-    top: 0; left: 0;
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    z-index: 2147483647;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 18px; background: #1E1E1C;
-    margin: 0; padding: 0;
-    opacity: 1; visibility: visible;
-    transition: opacity .45s ease, visibility .45s ease;
+    position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh;
+    z-index: 2147483647; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px; background: #1E1E1C; margin: 0; padding: 0;
+    opacity: 1; visibility: visible; transition: opacity .45s ease, visibility .45s ease;
   }
   #msLoader.ms-hide { opacity: 0; visibility: hidden; pointer-events: none; }
-
   .ms-logo {
-    position: relative; display: grid; place-items: center;
-    width: 78px; height: 78px; border-radius: 22px;
-    background: linear-gradient(135deg, #7EA3FF, #2F6BFF);
-    box-shadow: 0 10px 30px rgba(47,107,255,.55);
-    animation: ms-beat 1.4s ease-in-out infinite;
+    position: relative; display: grid; place-items: center; width: 78px; height: 78px;
+    border-radius: 22px; background: linear-gradient(135deg, #7EA3FF, #2F6BFF);
+    box-shadow: 0 10px 30px rgba(47,107,255,.55); animation: ms-beat 1.4s ease-in-out infinite;
   }
   .ms-logo svg { width: 38px; height: 38px; fill: #fff; }
   .ms-logo::after {
-    content: ""; position: absolute; inset: -12px;
-    border: 2px solid rgba(126,163,255,.55); border-radius: 30px;
-    animation: ms-ring 1.4s ease-out infinite;
+    content: ""; position: absolute; inset: -12px; border: 2px solid rgba(126,163,255,.55);
+    border-radius: 30px; animation: ms-ring 1.4s ease-out infinite;
   }
-  .ms-title {
-    color: #D8CBB3; font: 700 1.15rem "Segoe UI", -apple-system, Arial, sans-serif;
-    letter-spacing: .3px;
-  }
+  .ms-title { color: #D8CBB3; font: 700 1.15rem "Segoe UI", -apple-system, Arial, sans-serif; letter-spacing: .3px; }
   .ms-ecg { width: 210px; height: 42px; }
   .ms-ecg path {
-    fill: none; stroke: #2F6BFF; stroke-width: 3;
-    stroke-linecap: round; stroke-linejoin: round;
-    stroke-dasharray: 340; stroke-dashoffset: 340;
-    animation: ms-ecg 1.8s linear infinite;
+    fill: none; stroke: #2F6BFF; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+    stroke-dasharray: 340; stroke-dashoffset: 340; animation: ms-ecg 1.8s linear infinite;
   }
-
-  @keyframes ms-beat {
-    0%,100% { transform: scale(1); } 15% { transform: scale(1.12); }
-    30% { transform: scale(1); }     45% { transform: scale(1.08); }
-  }
-  @keyframes ms-ring {
-    0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.35); opacity: 0; }
-  }
-  @keyframes ms-ecg {
-    0% { stroke-dashoffset: 340; } 70%,100% { stroke-dashoffset: 0; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .ms-logo, .ms-logo::after, .ms-ecg path { animation-duration: 2.4s; }
-  }
+  @keyframes ms-beat { 0%,100% { transform: scale(1); } 15% { transform: scale(1.12); } 30% { transform: scale(1); } 45% { transform: scale(1.08); } }
+  @keyframes ms-ring { 0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.35); opacity: 0; } }
+  @keyframes ms-ecg { 0% { stroke-dashoffset: 340; } 70%,100% { stroke-dashoffset: 0; } }
+  @media (prefers-reduced-motion: reduce) { .ms-logo, .ms-logo::after, .ms-ecg path { animation-duration: 2.4s; } }
 </style>
 
 <noscript><style>#msLoader { display: none !important; }</style></noscript>
@@ -76,8 +51,6 @@
   (function () {
     var loader = document.getElementById("msLoader");
     if (!loader) return;
-
-    // Attach directly to <body> so no parent container can trap the fixed overlay.
     document.body.appendChild(loader);
 
     var MIN_VISIBLE = 600;
@@ -87,17 +60,11 @@
       var wait = Math.max(0, MIN_VISIBLE - (Date.now() - startedAt));
       setTimeout(function () { loader.classList.add("ms-hide"); }, wait);
     }
-    function show() {
-      startedAt = Date.now();
-      loader.classList.remove("ms-hide");
-    }
+    function show() { startedAt = Date.now(); loader.classList.remove("ms-hide"); }
 
     window.addEventListener("load", hide);
     setTimeout(hide, 6000);
-
-    window.addEventListener("pageshow", function (e) {
-      if (e.persisted) loader.classList.add("ms-hide");
-    });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) loader.classList.add("ms-hide"); });
 
     document.addEventListener("click", function (e) {
       var a = e.target.closest("a[href]");
@@ -109,231 +76,503 @@
       if (url.pathname === location.pathname && url.search === location.search) return;
       show();
     });
-    document.addEventListener("submit", function (e) {
-      if (!e.defaultPrevented) show();
-    });
+    document.addEventListener("submit", function (e) { if (!e.defaultPrevented) show(); });
   })();
 </script>
-<!-- ===== /Page loader ===== -->
+<!-- ===== End Page Loader ===== -->
+
+
 <style>
-    /* Palette: charcoal #1E1E1C | warm beige #D8CBB3 | vivid blue #2F6BFF */
-    :root {
-        --cp-ink: #1E1E1C;
-        --cp-ink-soft: #6b6455;
-        --cp-beige: #D8CBB3;
-        --cp-beige-pale: #F6F1E7;
-        --cp-blue: #2F6BFF;
-        --cp-blue-deep: #1B4FD6;
-        --cp-blue-light: #7EA3FF;
-        --cp-ease: cubic-bezier(.22, 1, .36, 1);
-    }
+  :root {
+    --cp-ink: #1E1E1C;
+    --cp-ink-soft: #6b6455;
+    --cp-beige: #D8CBB3;
+    --cp-beige-pale: #F6F1E7;
+    --cp-blue: #2F6BFF;
+    --cp-blue-deep: #1B4FD6;
+    --cp-blue-light: #7EA3FF;
+    --cp-ease: cubic-bezier(.22, 1, .36, 1);
+  }
 
-    body {
-        position: relative;
-        overflow-x: hidden;
-        color: var(--cp-ink);
-        background:
-            radial-gradient(1000px 600px at 100% -10%, rgba(47, 107, 255, .14), transparent 60%),
-            radial-gradient(900px 500px at 0% 40%, rgba(216, 203, 179, .6), transparent 60%),
-            linear-gradient(180deg, #F6F1E7 0%, #E9DFCB 100%) !important;
-        background-attachment: fixed !important;
-        animation: cpPageFade .9s ease backwards;
-    }
+  /* ---------- Page background ---------- */
+  body {
+    position: relative;
+    overflow-x: hidden;
+    color: var(--cp-ink);
+    background:
+      radial-gradient(1000px 600px at 100% -10%, rgba(47,107,255,.14), transparent 60%),
+      radial-gradient(900px 500px at 0% 40%, rgba(216,203,179,.6), transparent 60%),
+      linear-gradient(180deg, #F6F1E7 0%, #E9DFCB 100%) !important;
+    background-attachment: fixed !important;
+    animation: cpPageFade .9s ease backwards;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+    background-image: radial-gradient(rgba(30,30,28,.08) 1.5px, transparent 1.5px);
+    background-size: 30px 30px; animation: cpGridDrift 30s linear infinite;
+  }
+  body::after {
+    content: ""; position: fixed; width: 420px; height: 420px; right: -140px; bottom: -140px;
+    border-radius: 50%; background: rgba(47,107,255,.25); filter: blur(80px);
+    z-index: -2; pointer-events: none; animation: cpOrb 18s ease-in-out infinite;
+  }
 
-    body::before {
-        content: "";
-        position: fixed;
-        inset: 0;
-        z-index: -1;
-        pointer-events: none;
-        background-image: radial-gradient(rgba(30, 30, 28, .08) 1.5px, transparent 1.5px);
-        background-size: 30px 30px;
-        animation: cpGridDrift 30s linear infinite;
-    }
-    body::after {
-        content: "";
-        position: fixed;
-        width: 420px; height: 420px;
-        right: -140px; bottom: -140px;
-        border-radius: 50%;
-        background: rgba(47, 107, 255, .25);
-        filter: blur(80px);
-        z-index: -1;
-        pointer-events: none;
-        animation: cpOrb 18s ease-in-out infinite;
-    }
+  /* Floating plus-signs in the background */
+  .cp-floaters { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+  .cp-floaters span {
+    position: absolute; bottom: -40px; width: 18px; height: 18px; opacity: 0;
+    animation: cpFloatUp linear infinite;
+  }
+  .cp-floaters span::before, .cp-floaters span::after {
+    content: ""; position: absolute; background: var(--cp-blue); border-radius: 3px;
+  }
+  .cp-floaters span::before { left: 7px; top: 0; width: 4px; height: 18px; }
+  .cp-floaters span::after  { left: 0; top: 7px; width: 18px; height: 4px; }
+  .cp-floaters span:nth-child(1) { left: 8%;  animation-duration: 16s; animation-delay: 0s;  transform: scale(.8); }
+  .cp-floaters span:nth-child(2) { left: 22%; animation-duration: 21s; animation-delay: 3s;  transform: scale(.5); }
+  .cp-floaters span:nth-child(3) { left: 41%; animation-duration: 18s; animation-delay: 6s;  transform: scale(1);  }
+  .cp-floaters span:nth-child(4) { left: 63%; animation-duration: 23s; animation-delay: 1s;  transform: scale(.6); }
+  .cp-floaters span:nth-child(5) { left: 78%; animation-duration: 17s; animation-delay: 8s;  transform: scale(.9); }
+  .cp-floaters span:nth-child(6) { left: 92%; animation-duration: 20s; animation-delay: 4s;  transform: scale(.7); }
 
-    /* ---------- Back link ---------- */
-    .cp-back {
-        position: relative;
-        display: inline-block;
-        color: var(--cp-blue-deep);
-        font-weight: 700;
-        text-decoration: none;
-        animation: cpSlideRight .7s var(--cp-ease) backwards;
-        transition: transform .35s var(--cp-ease), color .3s ease;
-    }
-    .cp-back::after {
-        content: "";
-        position: absolute;
-        left: 0; bottom: -2px;
-        width: 100%; height: 2px;
-        background: var(--cp-blue);
-        transform: scaleX(0);
-        transform-origin: left;
-        transition: transform .4s var(--cp-ease);
-    }
-    .cp-back:hover { color: var(--cp-blue); transform: translateX(-6px); }
-    .cp-back:hover::after { transform: scaleX(1); }
+  /* ---------- Layout ---------- */
+  .cp-wrap { max-width: 600px; margin: 0 auto; padding: 8px 0 32px; }
 
-    /* ---------- Card ---------- */
-    .card.border-0.shadow-sm {
-        position: relative;
-        overflow: hidden;
-        max-width: 560px;
-        background: #FCFAF6;
-        border: 1px solid var(--cp-beige) !important;
-        border-radius: 22px;
-        box-shadow: 0 6px 22px rgba(30, 30, 28, .09) !important;
-        transition: transform .5s var(--cp-ease), box-shadow .5s var(--cp-ease), border-color .4s ease;
-        animation: cpCardIn .9s .2s var(--cp-ease) backwards;
-    }
-    .card.border-0.shadow-sm::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto 0;
-        height: 5px;
-        background: linear-gradient(90deg, #D8CBB3, #2F6BFF, #1E1E1C, #2F6BFF, #D8CBB3);
-        background-size: 300% 100%;
-        animation: cpGradientSlide 4s linear infinite;
-    }
-    .card.border-0.shadow-sm::after {
-        content: "";
-        position: absolute;
-        width: 220px; height: 220px;
-        right: -90px; bottom: -90px;
-        border-radius: 50%;
-        background: radial-gradient(circle, rgba(47, 107, 255, .20), transparent 70%);
-        transition: transform .8s var(--cp-ease);
-        pointer-events: none;
-    }
-    .card.border-0.shadow-sm:hover {
-        transform: translateY(-4px);
-        box-shadow: 0 16px 36px rgba(47, 107, 255, .20) !important;
-        border-color: var(--cp-blue-light) !important;
-    }
-    .card.border-0.shadow-sm:hover::after { transform: scale(2.2); }
-    .card.border-0.shadow-sm > * { position: relative; z-index: 1; }
+  .cp-back {
+    position: relative; display: inline-block; color: var(--cp-blue-deep); font-weight: 700;
+    text-decoration: none; animation: cpSlideRight .7s var(--cp-ease) backwards;
+    transition: transform .35s var(--cp-ease), color .3s ease;
+  }
+  .cp-back::after {
+    content: ""; position: absolute; left: 0; bottom: -2px; width: 100%; height: 2px;
+    background: var(--cp-blue); transform: scaleX(0); transform-origin: left;
+    transition: transform .4s var(--cp-ease);
+  }
+  .cp-back:hover { color: var(--cp-blue); transform: translateX(-6px); }
+  .cp-back:hover::after { transform: scaleX(1); }
 
-    /* ---------- Heading & text ---------- */
-    .card.border-0.shadow-sm h2 {
-        font-weight: 800;
-        letter-spacing: -.5px;
-        color: var(--cp-ink);
-        background: linear-gradient(100deg, #1E1E1C 0%, #1E1E1C 40%, #2F6BFF 50%, #1E1E1C 60%, #1E1E1C 100%);
-        background-size: 250% 100%;
-        -webkit-background-clip: text;
-        background-clip: text;
-        -webkit-text-fill-color: transparent;
-        animation: cpSlideRight .8s .35s var(--cp-ease) backwards, cpTextSweep 6s 1.5s ease-in-out infinite;
-    }
+  /* ---------- Stepper ---------- */
+  .cp-steps {
+    display: flex; align-items: center; justify-content: center; gap: 0;
+    margin: 22px 0 18px; animation: cpSlideUp .7s .15s var(--cp-ease) backwards;
+  }
+  .cp-step { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 74px; }
+  .cp-step-dot {
+    position: relative; width: 34px; height: 34px; border-radius: 50%;
+    display: grid; place-items: center; font-weight: 800; font-size: .85rem;
+    background: #FCFAF6; color: var(--cp-ink-soft); border: 2px solid var(--cp-beige);
+  }
+  .cp-step-label { font-size: .75rem; font-weight: 700; color: var(--cp-ink-soft); }
+  .cp-step.done .cp-step-dot { background: var(--cp-ink); border-color: var(--cp-ink); color: var(--cp-beige); }
+  .cp-step.done .cp-step-label { color: var(--cp-ink); }
+  .cp-step.active .cp-step-dot {
+    background: linear-gradient(135deg, var(--cp-blue-light), var(--cp-blue));
+    border-color: var(--cp-blue); color: #fff; box-shadow: 0 6px 16px rgba(47,107,255,.4);
+  }
+  .cp-step.active .cp-step-dot::after {
+    content: ""; position: absolute; inset: -7px; border-radius: 50%;
+    border: 2px solid rgba(47,107,255,.5); animation: ms-ring 1.8s ease-out infinite;
+  }
+  .cp-step.active .cp-step-label { color: var(--cp-blue-deep); }
+  .cp-step-line {
+    position: relative; width: 56px; height: 3px; margin-bottom: 22px;
+    background: var(--cp-beige); border-radius: 3px; overflow: hidden;
+  }
+  .cp-step-line::after {
+    content: ""; position: absolute; inset: 0; background: var(--cp-ink);
+    transform: scaleX(0); transform-origin: left;
+    animation: cpLineFill .8s .6s var(--cp-ease) forwards;
+  }
+  .cp-step-line.pending::after { background: linear-gradient(90deg, var(--cp-blue), var(--cp-beige)); animation-name: cpLineHalf; }
 
-    .cp-slot-label {
-        font-size: .78rem;
-        text-transform: uppercase;
-        letter-spacing: .8px;
-        font-weight: 700;
-        color: var(--cp-ink-soft);
-        margin-bottom: 8px;
-        animation: cpSlideUp .7s .55s var(--cp-ease) backwards;
-    }
-    .cp-slot-badge {
-        display: inline-block;
-        padding: 8px 18px;
-        border-radius: 999px;
-        background: var(--cp-ink);
-        color: var(--cp-beige);
-        font-size: 15px;
-        font-weight: 700;
-        border-left: 4px solid var(--cp-blue);
-        animation: cpBadgePop .7s .65s var(--cp-ease) backwards;
-    }
+  /* ---------- Card ---------- */
+  .card.border-0.shadow-sm {
+    position: relative; overflow: hidden; max-width: 600px; background: #FCFAF6;
+    border: 1px solid var(--cp-beige) !important; border-radius: 24px;
+    box-shadow: 0 6px 22px rgba(30,30,28,.09) !important;
+    transition: transform .25s ease-out, box-shadow .5s var(--cp-ease), border-color .4s ease;
+    animation: cpCardIn .9s .2s var(--cp-ease) backwards;
+    transform-style: preserve-3d; will-change: transform;
+  }
+  .card.border-0.shadow-sm::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 5px;
+    background: linear-gradient(90deg, #D8CBB3, #2F6BFF, #1E1E1C, #2F6BFF, #D8CBB3);
+    background-size: 300% 100%; animation: cpGradientSlide 4s linear infinite;
+  }
+  .card.border-0.shadow-sm::after {
+    content: ""; position: absolute; width: 240px; height: 240px; right: -90px; bottom: -90px;
+    border-radius: 50%; background: radial-gradient(circle, rgba(47,107,255,.20), transparent 70%);
+    transition: transform .8s var(--cp-ease); pointer-events: none;
+  }
+  .card.border-0.shadow-sm:hover {
+    box-shadow: 0 18px 40px rgba(47,107,255,.22) !important; border-color: var(--cp-blue-light) !important;
+  }
+  .card.border-0.shadow-sm:hover::after { transform: scale(2.2); }
+  .card.border-0.shadow-sm > * { position: relative; z-index: 1; }
 
-    .card.border-0.shadow-sm form {
-        animation: cpSlideUp .7s .8s var(--cp-ease) backwards;
-    }
+  /* Mouse-follow glow */
+  .cp-glow {
+    position: absolute !important; inset: 0; z-index: 0 !important; pointer-events: none;
+    opacity: 0; transition: opacity .4s ease;
+    background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(126,163,255,.22), transparent 70%);
+  }
+  .card:hover .cp-glow { opacity: 1; }
 
-    /* ---------- Buttons ---------- */
-    .card .btn-primary {
-        position: relative;
-        overflow: hidden;
-        padding: 12px 24px;
-        border: none;
-        border-radius: 12px;
-        font-weight: 700;
-        background: linear-gradient(135deg, var(--cp-blue-light), var(--cp-blue) 55%, var(--cp-blue-deep));
-        box-shadow: 0 10px 22px rgba(47, 107, 255, .35);
-        transition: transform .3s var(--cp-ease), box-shadow .3s var(--cp-ease);
-        animation: cpSoftPulse 2.8s 2s ease-in-out infinite;
-    }
-    .card .btn-primary::after {
-        content: "";
-        position: absolute;
-        top: 0; left: -120%;
-        width: 60%; height: 100%;
-        background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .5), transparent);
-        transform: skewX(-20deg);
-        animation: cpBtnShine 3.6s 1.6s ease-in-out infinite;
-        pointer-events: none;
-    }
-    .card .btn-primary:hover,
-    .card .btn-primary:focus {
-        background: linear-gradient(135deg, var(--cp-blue), var(--cp-blue-deep));
-        transform: translateY(-3px);
-        box-shadow: 0 16px 30px rgba(47, 107, 255, .45);
-        animation: none;
-    }
-    .card .btn-primary:active { transform: scale(.95); }
-    .card .btn-primary:focus-visible {
-        outline: 3px solid rgba(126, 163, 255, .7);
-        outline-offset: 2px;
-    }
+  /* ---------- Card header ---------- */
+  .cp-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+  .cp-icon {
+    position: relative; flex: 0 0 auto; width: 58px; height: 58px; border-radius: 18px;
+    display: grid; place-items: center; background: var(--cp-ink);
+    box-shadow: 0 8px 20px rgba(30,30,28,.25);
+    animation: cpIconPop .8s .45s var(--cp-ease) backwards, cpFloat 4s 1.4s ease-in-out infinite;
+  }
+  .cp-icon svg { width: 28px; height: 28px; stroke: var(--cp-blue-light); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .cp-icon .cp-tick { stroke-dasharray: 30; stroke-dashoffset: 30; animation: cpDraw 1s 1s ease forwards; }
+  .cp-icon::after {
+    content: ""; position: absolute; inset: -6px; border-radius: 22px;
+    border: 2px solid rgba(47,107,255,.45); animation: ms-ring 2.2s ease-out infinite;
+  }
+  .cp-head h2 {
+    margin: 0; font-weight: 800; letter-spacing: -.5px; color: var(--cp-ink);
+    background: linear-gradient(100deg, #1E1E1C 0%, #1E1E1C 40%, #2F6BFF 50%, #1E1E1C 60%, #1E1E1C 100%);
+    background-size: 250% 100%; -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: cpSlideRight .8s .35s var(--cp-ease) backwards, cpTextSweep 6s 1.5s ease-in-out infinite;
+  }
+  .cp-sub { margin: 2px 0 0; font-size: .88rem; color: var(--cp-ink-soft); animation: cpSlideRight .8s .5s var(--cp-ease) backwards; }
 
-    /* ---------- Keyframes ---------- */
-    @keyframes cpPageFade     { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes cpSlideUp      { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
-    @keyframes cpSlideRight   { from { opacity: 0; transform: translateX(-30px); } to { opacity: 1; transform: none; } }
-    @keyframes cpCardIn       { from { opacity: 0; transform: translateY(46px) scale(.95); } to { opacity: 1; transform: none; } }
-    @keyframes cpBadgePop     { 0% { opacity: 0; transform: scale(.4); } 70% { transform: scale(1.12); } 100% { opacity: 1; transform: scale(1); } }
-    @keyframes cpGradientSlide { from { background-position: 0% 0; } to { background-position: 300% 0; } }
-    @keyframes cpTextSweep    { 0%, 20% { background-position: 100% 0; } 80%, 100% { background-position: 0% 0; } }
-    @keyframes cpGridDrift    { from { background-position: 0 0; } to { background-position: 60px 60px; } }
-    @keyframes cpOrb          { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(-80px, -60px); } }
-    @keyframes cpSoftPulse    {
-        0%, 100% { box-shadow: 0 10px 22px rgba(47, 107, 255, .35), 0 0 0 0 rgba(47, 107, 255, .4); }
-        50%      { box-shadow: 0 10px 22px rgba(47, 107, 255, .35), 0 0 0 10px rgba(47, 107, 255, 0); }
-    }
-    @keyframes cpBtnShine     { 0%, 55% { left: -120%; } 100% { left: 160%; } }
+  /* ---------- Slot panel ---------- */
+  .cp-slot-panel {
+    position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 16px 18px; margin-bottom: 20px; border-radius: 16px;
+    background: var(--cp-beige-pale); border: 1px dashed var(--cp-beige);
+    animation: cpSlideUp .7s .55s var(--cp-ease) backwards;
+  }
+  .cp-slot-panel::before {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+    background: linear-gradient(180deg, var(--cp-blue-light), var(--cp-blue-deep));
+  }
+  .cp-slot-label { font-size: .78rem; text-transform: uppercase; letter-spacing: .8px; font-weight: 700; color: var(--cp-ink-soft); margin: 0 0 8px 6px; }
+  .cp-slot-badge {
+    display: inline-block; margin-left: 6px; padding: 8px 18px; border-radius: 999px;
+    background: var(--cp-ink); color: var(--cp-beige); font-size: 15px; font-weight: 700;
+    border-left: 4px solid var(--cp-blue); animation: cpBadgePop .7s .75s var(--cp-ease) backwards;
+  }
+  .cp-status {
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+    font-size: .78rem; font-weight: 700; background: rgba(47,107,255,.1); color: var(--cp-blue-deep);
+    white-space: nowrap;
+  }
+  .cp-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--cp-blue); animation: cpBlink 1.4s ease-in-out infinite; }
+  .cp-status.full { background: rgba(30,30,28,.08); color: var(--cp-ink); }
+  .cp-status.full i { background: var(--cp-ink); }
 
-    @media (prefers-reduced-motion: reduce) {
-        *, *::before, *::after {
-            animation-duration: .01ms !important;
-            animation-iteration-count: 1 !important;
-            transition-duration: .01ms !important;
-            scroll-behavior: auto !important;
-        }
+  /* ---------- Description + checklist ---------- */
+  .cp-description { color: var(--cp-ink-soft); line-height: 1.7; margin-bottom: 14px; animation: cpSlideUp .7s .7s var(--cp-ease) backwards; }
+  .cp-list { list-style: none; margin: 0 0 22px; padding: 0; }
+  .cp-list li {
+    display: flex; align-items: center; gap: 12px; padding: 9px 0; color: var(--cp-ink);
+    font-size: .92rem; border-bottom: 1px solid rgba(216,203,179,.55);
+    animation: cpSlideUp .6s var(--cp-ease) backwards;
+  }
+  .cp-list li:last-child { border-bottom: none; }
+  .cp-list li:nth-child(1) { animation-delay: .85s; }
+  .cp-list li:nth-child(2) { animation-delay: 1s; }
+  .cp-list li:nth-child(3) { animation-delay: 1.15s; }
+  .cp-list li span.cp-chk {
+    flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+    background: rgba(47,107,255,.12); transition: transform .35s var(--cp-ease), background .3s ease;
+  }
+  .cp-list li:hover span.cp-chk { transform: scale(1.18) rotate(-8deg); background: var(--cp-blue); }
+  .cp-list li:hover span.cp-chk svg { stroke: #fff; }
+  .cp-list svg { width: 13px; height: 13px; stroke: var(--cp-blue-deep); fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- Form + button ---------- */
+  .cp-form { animation: cpSlideUp .7s 1.1s var(--cp-ease) backwards; }
+  .cp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+
+  .card .btn-primary {
+    position: relative; overflow: hidden; padding: 13px 26px; border: none; border-radius: 14px;
+    font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, var(--cp-blue-light), var(--cp-blue) 55%, var(--cp-blue-deep));
+    box-shadow: 0 10px 22px rgba(47,107,255,.35);
+    transition: transform .3s var(--cp-ease), box-shadow .3s var(--cp-ease), padding .3s var(--cp-ease);
+    animation: cpSoftPulse 2.8s 2s ease-in-out infinite;
+  }
+  .card .btn-primary .cp-btn-text { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 10px; }
+  .card .btn-primary .cp-btn-arrow { display: inline-block; transition: transform .35s var(--cp-ease); }
+  .card .btn-primary::after {
+    content: ""; position: absolute; top: 0; left: -120%; width: 60%; height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(255,255,255,.5), transparent);
+    transform: skewX(-20deg); animation: cpBtnShine 3.6s 1.6s ease-in-out infinite; pointer-events: none;
+  }
+  .card .btn-primary:hover, .card .btn-primary:focus {
+    background: linear-gradient(135deg, var(--cp-blue), var(--cp-blue-deep)); color: #fff;
+    transform: translateY(-3px); box-shadow: 0 16px 30px rgba(47,107,255,.45); animation: none;
+  }
+  .card .btn-primary:hover .cp-btn-arrow { transform: translateX(6px); }
+  .card .btn-primary:active { transform: scale(.95); }
+  .card .btn-primary:focus-visible { outline: 3px solid rgba(126,163,255,.7); outline-offset: 2px; }
+  .card .btn-primary[disabled] { pointer-events: none; opacity: .92; animation: none; }
+
+  .cp-ripple {
+    position: absolute; border-radius: 50%; background: rgba(255,255,255,.55);
+    transform: scale(0); animation: cpRipple .7s ease-out forwards; pointer-events: none;
+  }
+  .cp-spinner {
+    display: none; width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; animation: cpSpin .7s linear infinite;
+  }
+  .btn-primary.is-loading .cp-spinner { display: inline-block; }
+  .btn-primary.is-loading .cp-btn-arrow { display: none; }
+
+  .cp-secure { display: inline-flex; align-items: center; gap: 8px; font-size: .8rem; color: var(--cp-ink-soft); }
+  .cp-secure svg { width: 15px; height: 15px; stroke: var(--cp-blue-deep); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- Keyframes ---------- */
+  @keyframes cpPageFade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes cpSlideUp { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+  @keyframes cpSlideRight { from { opacity: 0; transform: translateX(-30px); } to { opacity: 1; transform: none; } }
+  @keyframes cpCardIn { from { opacity: 0; transform: translateY(46px) scale(.95); } to { opacity: 1; transform: none; } }
+  @keyframes cpBadgePop { 0% { opacity: 0; transform: scale(.4); } 70% { transform: scale(1.12); } 100% { opacity: 1; transform: scale(1); } }
+  @keyframes cpIconPop { 0% { opacity: 0; transform: scale(.3) rotate(-25deg); } 70% { transform: scale(1.1) rotate(4deg); } 100% { opacity: 1; transform: none; } }
+  @keyframes cpFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+  @keyframes cpDraw { to { stroke-dashoffset: 0; } }
+  @keyframes cpGradientSlide { from { background-position: 0% 0; } to { background-position: 300% 0; } }
+  @keyframes cpTextSweep { 0%, 20% { background-position: 100% 0; } 80%, 100% { background-position: 0% 0; } }
+  @keyframes cpGridDrift { from { background-position: 0 0; } to { background-position: 60px 60px; } }
+  @keyframes cpOrb { 0%,100% { transform: translate(0,0); } 50% { transform: translate(-80px,-60px); } }
+  @keyframes cpSoftPulse {
+    0%,100% { box-shadow: 0 10px 22px rgba(47,107,255,.35), 0 0 0 0 rgba(47,107,255,.4); }
+    50% { box-shadow: 0 10px 22px rgba(47,107,255,.35), 0 0 0 10px rgba(47,107,255,0); }
+  }
+  @keyframes cpBtnShine { 0%, 55% { left: -120%; } 100% { left: 160%; } }
+  @keyframes cpFloatUp {
+    0% { transform: translateY(0) rotate(0); opacity: 0; }
+    10% { opacity: .22; }
+    90% { opacity: .18; }
+    100% { transform: translateY(-105vh) rotate(180deg); opacity: 0; }
+  }
+  @keyframes cpLineFill { to { transform: scaleX(1); } }
+  @keyframes cpLineHalf { to { transform: scaleX(.5); } }
+  @keyframes cpBlink { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+  @keyframes cpRipple { to { transform: scale(4); opacity: 0; } }
+  @keyframes cpSpin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 520px) {
+    .cp-step { min-width: 60px; }
+    .cp-step-line { width: 32px; }
+    .cp-slot-panel { flex-direction: column; align-items: flex-start; }
+    .card .btn-primary { width: 100%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important; scroll-behavior: auto !important;
     }
+  }
 </style>
 
-<a href="javascript:history.back()" class="cp-back">← Back</a>
-<div class="card border-0 shadow-sm p-4 mt-3 mb-4">
-    <h2>Confirm appointment</h2>
-    <div class="cp-slot-label">Selected slot</div>
-    <div class="mb-4"><span class="cp-slot-badge">{{ slot_id }}</span></div>
 
-    <form method="post" action="{{ url_for('patient.book_appointment', slot_id=slot_id) }}">
-        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-        <button type="submit" class="btn btn-primary">Confirm booking</button>
-    </form>
+<!-- ===== Confirmation Card ===== -->
+
+<div class="cp-floaters" aria-hidden="true">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
 </div>
+
+<div class="cp-wrap">
+
+    <a href="javascript:history.back()" class="cp-back">&larr; Back</a>
+
+    <!-- Progress steps -->
+    <div class="cp-steps" aria-label="Booking progress">
+        <div class="cp-step done">
+            <div class="cp-step-dot">&#10003;</div>
+            <div class="cp-step-label">Select slot</div>
+        </div>
+        <div class="cp-step-line"></div>
+        <div class="cp-step active">
+            <div class="cp-step-dot">2</div>
+            <div class="cp-step-label">Confirm</div>
+        </div>
+        <div class="cp-step-line pending"></div>
+        <div class="cp-step">
+            <div class="cp-step-dot">3</div>
+            <div class="cp-step-label">Done</div>
+        </div>
+    </div>
+
+    <div class="card border-0 shadow-sm p-4 mt-3 mb-4" id="cpCard">
+        <div class="cp-glow" aria-hidden="true"></div>
+
+        {% if is_waitlist %}
+
+            <div class="cp-head">
+                <div class="cp-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                </div>
+                <div>
+                    <h2>Join Waitlist</h2>
+                    <p class="cp-sub">This slot is full right now.</p>
+                </div>
+            </div>
+
+            <div class="cp-slot-panel">
+                <div>
+                    <div class="cp-slot-label">Selected fully booked slot</div>
+                    <span class="cp-slot-badge">{{ slot_id }}</span>
+                </div>
+                <span class="cp-status full"><i></i>Fully booked</span>
+            </div>
+
+            <p class="cp-description">
+                This appointment slot is fully booked.
+                Confirm below to join the waiting list.
+                We will notify you if an appointment becomes available.
+            </p>
+
+            <ul class="cp-list">
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>You are added to the waiting list for this slot</li>
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>We notify you if the slot opens up</li>
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>You can leave the waitlist from your dashboard</li>
+            </ul>
+
+            <form method="post" class="cp-form"
+                  action="{{ url_for('patient.book_appointment', slot_id=slot_id) }}">
+
+                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+
+                <div class="cp-actions">
+                    <button type="submit" class="btn btn-primary">
+                        <span class="cp-btn-text">
+                            <span class="cp-spinner" aria-hidden="true"></span>
+                            <span class="cp-btn-label">Confirm &amp; Join Waitlist</span>
+                            <span class="cp-btn-arrow" aria-hidden="true">&rarr;</span>
+                        </span>
+                    </button>
+                    <span class="cp-secure">
+                        <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+                        Protected against duplicate requests
+                    </span>
+                </div>
+
+            </form>
+
+        {% else %}
+
+            <div class="cp-head">
+                <div class="cp-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/><path class="cp-tick" d="M8.5 15.5l2.5 2.5 4.5-4.5"/></svg>
+                </div>
+                <div>
+                    <h2>Confirm appointment</h2>
+                    <p class="cp-sub">One last check before we book it.</p>
+                </div>
+            </div>
+
+            <div class="cp-slot-panel">
+                <div>
+                    <div class="cp-slot-label">Selected available slot</div>
+                    <span class="cp-slot-badge">{{ slot_id }}</span>
+                </div>
+                <span class="cp-status"><i></i>Available</span>
+            </div>
+
+            <p class="cp-description">
+                Please confirm your appointment booking.
+            </p>
+
+            <ul class="cp-list">
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>Your slot is reserved as soon as you confirm</li>
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>You will see it under your appointments</li>
+                <li><span class="cp-chk"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>You can reschedule it up to 2 times</li>
+            </ul>
+
+            <form method="post" class="cp-form"
+                  action="{{ url_for('patient.book_appointment', slot_id=slot_id) }}">
+
+                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+
+                <div class="cp-actions">
+                    <button type="submit" class="btn btn-primary">
+                        <span class="cp-btn-text">
+                            <span class="cp-spinner" aria-hidden="true"></span>
+                            <span class="cp-btn-label">Confirm booking</span>
+                            <span class="cp-btn-arrow" aria-hidden="true">&rarr;</span>
+                        </span>
+                    </button>
+                    <span class="cp-secure">
+                        <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+                        Protected against duplicate requests
+                    </span>
+                </div>
+
+            </form>
+
+        {% endif %}
+
+    </div>
+</div>
+
+<script>
+  (function () {
+    var card = document.getElementById("cpCard");
+    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!card) return;
+
+    /* Mouse glow + subtle 3D tilt (desktop pointers only) */
+    if (!reduce && window.matchMedia("(hover: hover)").matches) {
+      card.addEventListener("mousemove", function (e) {
+        var r = card.getBoundingClientRect();
+        var x = e.clientX - r.left, y = e.clientY - r.top;
+        card.style.setProperty("--mx", x + "px");
+        card.style.setProperty("--my", y + "px");
+        var rx = ((y / r.height) - .5) * -5;
+        var ry = ((x / r.width) - .5) * 5;
+        card.style.transform = "perspective(900px) rotateX(" + rx + "deg) rotateY(" + ry + "deg) translateY(-4px)";
+      });
+      card.addEventListener("mouseleave", function () { card.style.transform = ""; });
+    }
+
+    /* Button ripple + loading state */
+    var btn = card.querySelector(".btn-primary");
+    var form = card.querySelector("form");
+    if (btn) {
+      btn.addEventListener("click", function (e) {
+        var r = btn.getBoundingClientRect();
+        var size = Math.max(r.width, r.height);
+        var dot = document.createElement("span");
+        dot.className = "cp-ripple";
+        dot.style.width = dot.style.height = size + "px";
+        dot.style.left = (e.clientX - r.left - size / 2) + "px";
+        dot.style.top = (e.clientY - r.top - size / 2) + "px";
+        btn.appendChild(dot);
+        setTimeout(function () { dot.remove(); }, 700);
+      });
+    }
+
+    /* Prevent double submits and show progress */
+    if (form && btn) {
+      var submitted = false;
+      form.addEventListener("submit", function (e) {
+        if (submitted) { e.preventDefault(); return; }
+        submitted = true;
+        btn.classList.add("is-loading");
+        btn.setAttribute("aria-busy", "true");
+        var label = btn.querySelector(".cp-btn-label");
+        if (label) label.textContent = "Please wait...";
+      });
+      /* Re-enable if the user comes back via the back button */
+      window.addEventListener("pageshow", function (e) {
+        if (e.persisted) {
+          submitted = false;
+          btn.classList.remove("is-loading");
+          btn.removeAttribute("aria-busy");
+        }
+      });
+    }
+  })();
+</script>
+
 {% endblock %}

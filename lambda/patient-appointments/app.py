@@ -457,29 +457,21 @@ def recover_idempotent_waitlist(key, patient_id, slot_id):
     for entry in entries:
         if (
             str(entry.get("slot_id")) == str(slot_id)
-            and entry.get("status") == "WAITING"
+            and entry.get("status", "WAITING") in ("WAITING", "OFFERED")
         ):
-            body = {
-                "message": "You are already on the waitlist for this slot",
-                "waitlist_id": entry.get("waitlist_id"),
-                "slot_id": slot_id,
-                "status": "WAITING"
-            }
-
-            complete_idempotency(key, 202, body)
-
             logger.info(
-                "Recovered waitlist registration. "
-                "key=%s patient_id=%s slot_id=%s waitlist_id=%s",
-                short_key(key),
+                "Patient is already on this waitlist. patient_id=%s slot_id=%s status=%s",
                 patient_id,
                 slot_id,
-                entry.get("waitlist_id")
+                entry.get("status")
             )
 
-            return response(202, body)
-
-    return None
+            return {
+                "waitlist_id": entry.get("waitlist_id"),
+                "slot_id": slot_id,
+                "status": entry.get("status"),
+                "message": "You are already on the waitlist for this slot"
+            }
 
 
 
