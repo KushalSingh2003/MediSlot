@@ -832,37 +832,61 @@
 
     {% if from_date and to_date %}
         {% if slots %}
-            <div class="slot-summary">{{ slots|length }} slot{{ '' if slots|length == 1 else 's' }} available</div>
+            <div class="slot-summary">
+    {{ slots|length }} appointment slot{{ '' if slots|length == 1 else 's' }} found
+</div>
 
             <div class="slot-list">
-                {% set ns = namespace(last=none) %}
-                {% for slot in slots %}
-                    {% set sid = slot.slotId or slot.slot_id %}
-                    {% set d = slot.slotDate or slot.slot_date %}
-                    {% set st = slot.startTime or slot.start_time %}
-                    {% set et = slot.endTime or slot.end_time %}
-                    {% set tid = slot.consultationTypeId|string %}
-                    {% set tname = slot.consultationTypeName or ctype_name.get(tid) or ('Consultation #' ~ tid) %}
-                    {% set tdur = ctype_dur.get(tid) %}
-                    {% set seats = slot.freeSeats or 0 %}
+                
+{% set ns = namespace(last=none) %}
+{% for slot in slots %}
+    {% set sid = slot.slotId or slot.slot_id %}
+    {% set d = slot.slotDate or slot.slot_date %}
+    {% set st = slot.startTime or slot.start_time %}
+    {% set et = slot.endTime or slot.end_time %}
+    {% set tid = slot.consultationTypeId|string %}
+    {% set tname = slot.consultationTypeName or ctype_name.get(tid) or ('Consultation #' ~ tid) %}
+    {% set tdur = ctype_dur.get(tid) %}
+    {% set seats = slot.freeSeats|int %}
+    {% set status = slot.availabilityStatus or ('FULLY_BOOKED' if seats <= 0 else ('PARTIALLY_BOOKED' if seats < (slot.capacity|int) else 'AVAILABLE')) %}
 
-                    {% if d|string != ns.last %}
-                        {% set ns.last = d|string %}
-                        <div class="slot-date">
-                            {% if d.strftime is defined %}{{ d.strftime('%a, %d %b %Y') }}{% else %}{{ d }}{% endif %}
-                        </div>
-                    {% endif %}
+    {% if d|string != ns.last %}
+        {% set ns.last = d|string %}
+        <div class="slot-date">
+            {% if d.strftime is defined %}{{ d.strftime('%a, %d %b %Y') }}{% else %}{{ d }}{% endif %}
+        </div>
+    {% endif %}
 
-                    <div class="slot-row" style="--i: {{ loop.index0 }}">
-                        <div class="slot-time">{{ hm(st) }} – {{ hm(et) }}</div>
-                        <div class="slot-type">
-                            <span class="slot-type-name">{{ tname }}</span>
-                            {% if tdur %}<span class="slot-type-meta">{{ tdur }} min</span>{% endif %}
-                        </div>
-                        <div class="slot-seats">{{ seats }} seat{{ '' if seats == 1 else 's' }} left</div>
-                        <a class="btn-book" href="{{ url_for('patient.book_appointment', slot_id=sid) }}">Book slot</a>
-                    </div>
-                {% endfor %}
+    <div class="slot-row" style="--i: {{ loop.index0 }}">
+        <div class="slot-time">{{ hm(st) }} – {{ hm(et) }}</div>
+
+        <div class="slot-type">
+            <span class="slot-type-name">{{ tname }}</span>
+            {% if tdur %}
+                <span class="slot-type-meta">{{ tdur }} min</span>
+            {% endif %}
+        </div>
+
+        <div class="slot-seats">
+            {{ seats }} seat{{ '' if seats == 1 else 's' }} left
+        </div>
+
+        {% if status == 'FULLY_BOOKED' %}
+            <span class="badge bg-danger">Fully booked</span>
+        {% elif status == 'PARTIALLY_BOOKED' %}
+            <a class="btn-book"
+               href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
+                Book slot
+            </a>
+        {% else %}
+            <a class="btn-book"
+               href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
+                Book slot
+            </a>
+        {% endif %}
+    </div>
+{% endfor %}
+
             </div>
         {% else %}
             <div class="slot-empty">No available slots in this date range.</div>

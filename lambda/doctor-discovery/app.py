@@ -201,13 +201,30 @@ def slot_availability(cur, doctor_id, q):
         raise ValueError("Date range cannot exceed 31 calendar days")
     logger.info("Fetching slots doctor_id=%s from=%s to=%s consultationTypeId=%s",
                 doctor_id, start_date, end_date, q.get("consultationTypeId"))
-    sql = """SELECT slot_id AS slotId, doctor_id AS doctorId,
-        consultation_type_id AS consultationTypeId, slot_date AS slotDate,
-        start_time AS startTime, end_time AS endTime, capacity, booked_count AS bookedCount,
-        (capacity-booked_count) AS freeSeats
-        FROM appointment_slot WHERE doctor_id=%s AND slot_date BETWEEN %s AND %s
-        AND (slot_date > CURRENT_DATE OR (slot_date = CURRENT_DATE AND start_time > CURRENT_TIME))
-        AND status='AVAILABLE' AND booked_count < capacity"""
+    sql = """SELECT
+            slot_id AS slotId,
+            doctor_id AS doctorId,
+            consultation_type_id AS consultationTypeId,
+            slot_date AS slotDate,
+            start_time AS startTime,
+            end_time AS endTime,
+            capacity,
+            booked_count AS bookedCount,
+            (capacity - booked_count) AS freeSeats,
+            CASE
+                WHEN booked_count >= capacity THEN 'FULLY_BOOKED'
+                WHEN booked_count > 0 THEN 'PARTIALLY_BOOKED'
+                ELSE 'AVAILABLE'
+            END AS availabilityStatus
+            FROM appointment_slot
+            WHERE doctor_id=%s
+            AND slot_date BETWEEN %s AND %s
+            AND (
+                slot_date > CURRENT_DATE
+                OR (slot_date = CURRENT_DATE AND start_time > CURRENT_TIME)
+            )
+            AND status IN ('AVAILABLE', 'BOOKED')
+        """
     args = [doctor_id, start_date, end_date]
     if q.get("consultationTypeId"):
         try:
