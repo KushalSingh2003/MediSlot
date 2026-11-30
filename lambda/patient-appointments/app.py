@@ -466,19 +466,16 @@ def recover_idempotent_waitlist(key, patient_id, slot_id):
                 "status": entry.get("status", "WAITING")
             }
 
-            # Mark the idempotency request as completed.
             complete_idempotency(key, 202, body)
 
             logger.info(
                 "Recovered waitlist registration. "
-                "key=%s patient_id=%s slot_id=%s waitlist_id=%s",
-                short_key(key),
+                "patient_id=%s slot_id=%s waitlist_id=%s",
                 patient_id,
                 slot_id,
                 entry.get("waitlist_id")
             )
 
-            # Return a proper API Gateway response.
             return response(202, body)
 
     return None
@@ -749,8 +746,6 @@ def add_patient_to_waitlist(connection , patient_id, slot_id):
         slot_id,
         waitlist_id
     )
-
-    metric("WaitlistJoined", 1)
 
     return {
         "waitlist_id": waitlist_id,
