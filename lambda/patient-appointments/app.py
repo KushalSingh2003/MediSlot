@@ -643,12 +643,43 @@ def get_patient_waitlist_entries(patient_id):
 
 
 
-def add_patient_to_waitlist(patient_id, slot_id):
+def add_patient_to_waitlist(connection , patient_id, slot_id):
     """
     Add a patient to the waitlist for a full appointment slot.
     Patients can have multiple active waitlist entries.
     Duplicate entries for the same slot are prevented.
+
     """
+        # Check whether this patient has already booked this slot.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT appointment_id
+            FROM appointments
+            WHERE patient_id = %s
+              AND slot_id = %s
+              AND status = 'BOOKED'
+            LIMIT 1
+            """,
+            (patient_id, slot_id)
+        )
+
+        existing_booking = cursor.fetchone()
+
+    if existing_booking:
+        logger.info(
+            "Patient already has a confirmed booking for this slot. "
+            "patient_id=%s slot_id=%s appointment_id=%s",
+            patient_id,
+            slot_id,
+            existing_booking["appointment_id"]
+        )
+
+        raise ApiError(
+            409,
+            "You already have an appointment booked for this slot. "
+            "You cannot join its waitlist."
+        )
 
     logger.info(
         "Checking waitlist eligibility. patient_id=%s slot_id=%s",
@@ -969,6 +1000,7 @@ def handle_booking(event, patient_id, connection):
 
         try:
             waitlist_result = add_patient_to_waitlist(
+                connection
                 patient_id,
                 slot_id
             )

@@ -213,32 +213,35 @@ def book_appointment(slot_id):
         return redirect(url_for("patient.appointments"))
 
     # Slot is full, but patient was successfully added to waitlist
+    # Slot is full and the patient was added to the waitlist,
+# or the patient is already on the waitlist.
     elif api_response.status_code == 202:
-        flash(
-            "This slot is fully booked. You have been successfully "
-            "added to the waiting list for this slot. "
-            "We will notify you if an appointment becomes available.",
-            "success"
+
+        message = data.get(
+            "message",
+            "Your waitlist request has been processed."
         )
+
+        flash(message, "info")
 
         return redirect(url_for("patient.appointments"))
 
-    # Other booking errors
+        # Other booking errors
     else:
-        flash(
-            _api_message(
-                api_response,
-                "Unable to book this slot."
-            ),
-            "danger"
-        )
+            flash(
+                _api_message(
+                    api_response,
+                    "Unable to book this slot."
+                ),
+                "danger"
+            )
 
-        # Preserve the same idempotency key for retrying this attempt.
-        return render_template(
-            "patient_booking_confirm.html",
-            slot_id=slot_id,
-            idempotency_key=idempotency_key
-        )
+            # Preserve the same idempotency key for retrying this attempt.
+            return render_template(
+                "patient_booking_confirm.html",
+                slot_id=slot_id,
+                idempotency_key=idempotency_key
+            )
 
 
 
