@@ -1000,7 +1000,7 @@ def handle_booking(event, patient_id, connection):
 
         try:
             waitlist_result = add_patient_to_waitlist(
-                connection
+                connection,
                 patient_id,
                 slot_id
             )
