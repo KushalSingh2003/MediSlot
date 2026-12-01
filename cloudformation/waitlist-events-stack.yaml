@@ -35,64 +35,8 @@ Parameters:
 
 Resources:
 
-  # ==========================================================
-  # SQS QUEUES
-  # ==========================================================
 
-  WaitlistPromotionDLQ:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq'
-      MessageRetentionPeriod: 1209600
-      SqsManagedSseEnabled: true
-
-  WaitlistPromotionQueue:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue'
-      VisibilityTimeout: 180
-      MessageRetentionPeriod: 345600
-      SqsManagedSseEnabled: true
-      RedrivePolicy:
-        deadLetterTargetArn: !GetAtt WaitlistPromotionDLQ.Arn
-        maxReceiveCount: 5
-
-  PromotionQueuePolicy:
-    Type: AWS::SQS::QueuePolicy
-    Properties:
-      Queues:
-        - !Ref WaitlistPromotionQueue
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: events.amazonaws.com
-            Action: sqs:SendMessage
-            Resource: !GetAtt WaitlistPromotionQueue.Arn
-            Condition:
-              ArnEquals:
-                aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
-
-  # ==========================================================
-  # EVENTBRIDGE RULE: SLOT SEAT FREED
-  # ==========================================================
-
-  SlotSeatFreedRule:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: !Sub '${ProjectName}-${Env}-slot-seat-freed'
-      EventBusName:
-        Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
-      EventPattern:
-        source:
-          - medislot.appointments
-        detail-type:
-          - SlotSeatFreed
-      State: ENABLED
-      Targets:
-        - Id: WaitlistPromotionQueueTarget
-          Arn: !GetAtt WaitlistPromotionQueue.Arn
+  
 
   # ==========================================================
   # CLOUDWATCH LOG GROUPS
@@ -440,12 +384,6 @@ Resources:
 # ==========================================================
 
 Outputs:
-  WaitlistPromotionQueueUrl:
-    Value: !Ref WaitlistPromotionQueue
-
-  WaitlistPromotionDLQUrl:
-    Value: !Ref WaitlistPromotionDLQ
-
   PromotionFunctionArn:
     Value: !GetAtt PromotionFunction.Arn
 
