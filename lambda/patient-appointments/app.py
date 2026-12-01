@@ -26,6 +26,12 @@ TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Kolkata"))
 IDEMPOTENCY_TABLE_NAME = os.environ["IDEMPOTENCY_TABLE_NAME"]
 EVENT_BUS_NAME = os.environ["EVENT_BUS_NAME"]
 WAITLIST_TABLE_NAME = os.environ["WAITLIST_TABLE_NAME"]
+WAITLIST_COUNTER_TABLE_NAME = os.environ["WAITLIST_COUNTER_TABLE_NAME"]
+PATIENT_SLOT_WAITLIST_TABLE_NAME = os.environ[
+    "PATIENT_SLOT_WAITLIST_TABLE_NAME"
+]
+
+MAX_ACTIVE_WAITLISTS = 5
 
 
 IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
@@ -41,6 +47,8 @@ cloudwatch = boto3.client("cloudwatch")
 
 idempotency_table = dynamodb.Table(IDEMPOTENCY_TABLE_NAME)
 waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
+waitlist_counter_table = dynamodb.Table(WAITLIST_COUNTER_TABLE_NAME)
+patient_slot_waitlist_table = dynamodb.Table(PATIENT_SLOT_WAITLIST_TABLE_NAME)
 
 
 class ApiError(Exception):
@@ -649,14 +657,22 @@ def get_patient_waitlist_entries(patient_id):
 
 
 
-def add_patient_to_waitlist(connection , patient_id, slot_id):
-    """
-    Add a patient to the waitlist for a full appointment slot.
-    Patients can have multiple active waitlist entries.
-    Duplicate entries for the same slot are prevented.
 
+def add_patient_to_waitlist(connection, patient_id, slot_id):
     """
-        # Check whether this patient has already booked this slot.
+    Add a patient to a full appointment slot's waitlist.
+
+    Rules:
+    - A patient can have at most five active waitlist entries.
+    - A patient cannot join the same slot more than once.
+    - Counter increment, uniqueness record and waitlist insertion
+      happen atomically in one DynamoDB transaction.
+    """
+
+    patient_id = str(patient_id)
+    slot_id = str(slot_id)
+
+    # Check whether the patient already has a confirmed booking.
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -669,76 +685,150 @@ def add_patient_to_waitlist(connection , patient_id, slot_id):
             """,
             (patient_id, slot_id)
         )
-
         existing_booking = cursor.fetchone()
 
     if existing_booking:
-        logger.info(
-            "Patient already has a confirmed booking for this slot. "
-            "patient_id=%s slot_id=%s appointment_id=%s",
-            patient_id,
-            slot_id,
-            existing_booking["appointment_id"]
-        )
-
         raise ApiError(
             409,
             "You already have an appointment booked for this slot. "
             "You cannot join its waitlist."
         )
 
-    logger.info(
-        "Checking waitlist eligibility. patient_id=%s slot_id=%s",
-        patient_id,
-        slot_id
-    )
+    # A deterministic key prevents the same patient from joining
+    # the same slot more than once.
+    patient_slot_key = f"{patient_id}#{slot_id}"
 
-    entries = get_patient_waitlist_entries(patient_id)
+    # Keep the existing response behaviour for an already-active entry.
+    existing = patient_slot_waitlist_table.get_item(
+        Key={"patient_slot_key": patient_slot_key},
+        ConsistentRead=True
+    ).get("Item")
 
-    # Avoid adding the same patient to the same slot twice.
-    for entry in entries:
-        if (
-            str(entry.get("slot_id")) == str(slot_id)
-            and entry.get("status", "WAITING") == "WAITING"
-        ):
-            logger.info(
-                "Patient is already on this waitlist. patient_id=%s slot_id=%s",
-                patient_id,
-                slot_id
-            )
-
-            return {
-                "waitlist_id": entry.get("waitlist_id"),
-                "slot_id": slot_id,
-                "status": "WAITING",
-                "message": "You are already on the waitlist for this slot"
-            }
+    if existing:
+        raise ApiError(
+            409,
+            "You are already on the waitlist for this slot."
+        )
 
     waitlist_id = str(uuid.uuid4())
 
-    # ISO UTC timestamp gives a sortable join time.
     joined_key = (
         datetime.now(timezone.utc).isoformat(timespec="microseconds")
         + "#"
         + waitlist_id
     )
 
+    now = datetime.now(timezone.utc).isoformat()
+
     item = {
-        "slot_id": str(slot_id),
+        "slot_id": slot_id,
         "joined_key": joined_key,
         "waitlist_id": waitlist_id,
-        "patient_id": str(patient_id),
+        "patient_id": patient_id,
         "status": "WAITING",
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now
     }
 
-    waitlist_table.put_item(
-        Item=item,
-        ConditionExpression=(
-            "attribute_not_exists(slot_id) "
-            "AND attribute_not_exists(joined_key)"
+    try:
+        dynamodb.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": WAITLIST_COUNTER_TABLE_NAME,
+                        "Key": {
+                            "patient_id": {"S": patient_id}
+                        },
+                        "UpdateExpression": (
+                            "SET active_count = "
+                            "if_not_exists(active_count, :zero) + :one"
+                        ),
+                        "ConditionExpression": (
+                            "attribute_not_exists(active_count) "
+                            "OR active_count < :max"
+                        ),
+                        "ExpressionAttributeValues": {
+                            ":zero": {"N": "0"},
+                            ":one": {"N": "1"},
+                            ":max": {
+                                "N": str(MAX_ACTIVE_WAITLISTS)
+                            }
+                        }
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Item": {
+                            "slot_id": {"S": slot_id},
+                            "joined_key": {"S": joined_key},
+                            "waitlist_id": {"S": waitlist_id},
+                            "patient_id": {"S": patient_id},
+                            "status": {"S": "WAITING"},
+                            "created_at": {"S": now}
+                        },
+                        "ConditionExpression": (
+                            "attribute_not_exists(slot_id) "
+                            "AND attribute_not_exists(joined_key)"
+                        )
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": PATIENT_SLOT_WAITLIST_TABLE_NAME,
+                        "Item": {
+                            "patient_slot_key": {
+                                "S": patient_slot_key
+                            },
+                            "patient_id": {"S": patient_id},
+                            "slot_id": {"S": slot_id},
+                            "waitlist_id": {"S": waitlist_id},
+                            "status": {"S": "WAITING"}
+                        },
+                        "ConditionExpression": (
+                            "attribute_not_exists(patient_slot_key)"
+                        )
+                    }
+                }
+            ]
         )
-    )
+
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code")
+
+        if error_code == "TransactionCanceledException":
+            # Check whether another request created the same entry.
+            existing = patient_slot_waitlist_table.get_item(
+                Key={"patient_slot_key": patient_slot_key},
+                ConsistentRead=True
+            ).get("Item")
+
+            if existing:
+                raise ApiError(
+                    409,
+                    "You are already on the waitlist for this slot."
+                )
+
+            # Otherwise, the counter limit or another transaction
+            # condition prevented the operation.
+            counter = waitlist_counter_table.get_item(
+                Key={"patient_id": patient_id},
+                ConsistentRead=True
+            ).get("Item", {})
+
+            active_count = int(counter.get("active_count", 0))
+
+            if active_count >= MAX_ACTIVE_WAITLISTS:
+                raise ApiError(
+                    409,
+                    "You can have a maximum of five active waitlists."
+                )
+
+        logger.exception(
+            "Unable to add patient to waitlist. patient_id=%s slot_id=%s",
+            patient_id,
+            slot_id
+        )
+        raise
 
     logger.info(
         "Patient added to waitlist. patient_id=%s slot_id=%s waitlist_id=%s",
@@ -753,6 +843,7 @@ def add_patient_to_waitlist(connection , patient_id, slot_id):
         "status": "WAITING",
         "message": "The slot is full. You have been added to the waitlist"
     }
+
 
 
 def book_appointment(connection, patient_id, slot_id, key):

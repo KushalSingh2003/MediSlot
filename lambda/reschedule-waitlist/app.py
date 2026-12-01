@@ -32,6 +32,12 @@ WAITLIST_TABLE_NAME = os.environ.get("WAITLIST_TABLE_NAME")
 IDEMPOTENCY_TABLE_NAME = os.environ.get("IDEMPOTENCY_TABLE_NAME")
 RESCHEDULE_CLAIMS_TABLE_NAME = os.environ.get("RESCHEDULE_CLAIMS_TABLE_NAME")
 EVENT_BUS_NAME = os.environ.get("EVENT_BUS_NAME")
+WAITLIST_COUNTER_TABLE_NAME = os.environ["WAITLIST_COUNTER_TABLE_NAME"]
+PATIENT_SLOT_WAITLIST_TABLE_NAME = os.environ[
+    "PATIENT_SLOT_WAITLIST_TABLE_NAME"
+]
+
+MAX_ACTIVE_WAITLISTS = 5
 
 WAITLIST_TABLE = dynamodb.Table(WAITLIST_TABLE_NAME) if WAITLIST_TABLE_NAME else None
 IDEMPOTENCY_TABLE = (
@@ -40,6 +46,15 @@ IDEMPOTENCY_TABLE = (
 RESCHEDULE_CLAIMS_TABLE = (
     dynamodb.Table(RESCHEDULE_CLAIMS_TABLE_NAME)
     if RESCHEDULE_CLAIMS_TABLE_NAME else None
+)
+WAITLIST_COUNTER_TABLE = (
+    dynamodb.Table(WAITLIST_COUNTER_TABLE_NAME)
+    if WAITLIST_COUNTER_TABLE_NAME else None
+)
+
+PATIENT_SLOT_WAITLIST_TABLE = (
+    dynamodb.Table(PATIENT_SLOT_WAITLIST_TABLE_NAME)
+    if PATIENT_SLOT_WAITLIST_TABLE_NAME else None
 )
 
 MAX_RESCHEDULES = 2
@@ -1086,72 +1101,142 @@ def handle_get_waitlists(patient_id, request_id, connection):
 # DELETE /patients/me/waitlists/{waitlistId}
 # ---------------------------------------------------------------------------
 
+
 def handle_delete_waitlist(event, patient_id, request_id):
     if not WAITLIST_TABLE:
         raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
 
+    if not WAITLIST_COUNTER_TABLE or not PATIENT_SLOT_WAITLIST_TABLE:
+        raise RuntimeError("Waitlist tracking tables are not configured")
+
     path_parameters = event.get("pathParameters") or {}
     waitlist_id = path_parameters.get("waitlistId")
+
     if not waitlist_id:
-        raise InvalidRequestError("waitlistId path parameter is required")
+        raise InvalidRequestError(
+            "waitlistId path parameter is required"
+        )
 
-    logger.info("WAITLIST_DELETE_START request_id=%s patient_id=%s waitlist_id=%s",
-                request_id, patient_id, waitlist_id)
+    patient_id = str(patient_id)
 
-    # The table's actual primary key is (slot_id, joined_key), not waitlist_id.
-    # Query the patient's GSI first, then delete using the real composite key.
     result = WAITLIST_TABLE.query(
         IndexName="patient-index",
-        KeyConditionExpression=Key("patient_id").eq(patient_id),
+        KeyConditionExpression=Key("patient_id").eq(patient_id)
     )
 
     match = None
-    items = result.get("Items", [])
+
     while True:
-        for item in items:
-            candidate_id = item.get("waitlist_id") or item.get("joined_key")
-            if str(candidate_id) == str(waitlist_id):
+        for item in result.get("Items", []):
+            if str(item.get("waitlist_id")) == str(waitlist_id):
                 match = item
                 break
+
         if match:
             break
 
         last_key = result.get("LastEvaluatedKey")
+
         if not last_key:
             break
+
         result = WAITLIST_TABLE.query(
             IndexName="patient-index",
             KeyConditionExpression=Key("patient_id").eq(patient_id),
-            ExclusiveStartKey=last_key,
+            ExclusiveStartKey=last_key
         )
-        items = result.get("Items", [])
 
     if not match:
-        logger.warning(
-            "WAITLIST_DELETE_NOT_FOUND_OR_NOT_OWNED request_id=%s "
-            "patient_id=%s waitlist_id=%s",
-            request_id, patient_id, waitlist_id
-        )
         raise NotFoundError("Waitlist entry not found")
 
-    slot_id = match["slot_id"]
-    joined_key = match["joined_key"]
+    if match.get("status") != "WAITING":
+        raise InvalidRequestError(
+            "Only a waiting entry can be removed at this stage."
+        )
 
-    WAITLIST_TABLE.delete_item(
-        Key={
-            "slot_id": slot_id,
-            "joined_key": joined_key,
-        },
-        ConditionExpression="patient_id = :patient_id",
-        ExpressionAttributeValues={":patient_id": patient_id},
-    )
+    slot_id = str(match["slot_id"])
+    joined_key = match["joined_key"]
+    patient_slot_key = f"{patient_id}#{slot_id}"
+
+    try:
+        dynamodb.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "slot_id": {"S": slot_id},
+                            "joined_key": {"S": joined_key}
+                        },
+                        "ConditionExpression": (
+                            "patient_id = :patient_id "
+                            "AND #status = :waiting"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#status": "status"
+                        },
+                        "ExpressionAttributeValues": {
+                            ":patient_id": {"S": patient_id},
+                            ":waiting": {"S": "WAITING"}
+                        }
+                    }
+                },
+                {
+                    "Delete": {
+                        "TableName": PATIENT_SLOT_WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "patient_slot_key": {
+                                "S": patient_slot_key
+                            }
+                        },
+                        "ConditionExpression": (
+                            "waitlist_id = :waitlist_id"
+                        ),
+                        "ExpressionAttributeValues": {
+                            ":waitlist_id": {"S": str(waitlist_id)}
+                        }
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": WAITLIST_COUNTER_TABLE_NAME,
+                        "Key": {
+                            "patient_id": {"S": patient_id}
+                        },
+                        "UpdateExpression": (
+                            "SET active_count = active_count - :one"
+                        ),
+                        "ConditionExpression": "active_count > :zero",
+                        "ExpressionAttributeValues": {
+                            ":one": {"N": "1"},
+                            ":zero": {"N": "0"}
+                        }
+                    }
+                }
+            ]
+        )
+
+    except ClientError:
+        logger.exception(
+            "Failed to remove waitlist entry. patient_id=%s waitlist_id=%s",
+            patient_id,
+            waitlist_id
+        )
+        raise
 
     logger.info(
-        "WAITLIST_DELETE_SUCCESS request_id=%s patient_id=%s "
-        "waitlist_id=%s slot_id=%s",
-        request_id, patient_id, waitlist_id, slot_id
+        "Waitlist entry removed. patient_id=%s slot_id=%s waitlist_id=%s",
+        patient_id,
+        slot_id,
+        waitlist_id
     )
-    return response(200, {"message": "Waitlist entry removed successfully"})
+
+    return response(
+        200,
+        {"message": "Waitlist entry removed successfully"}
+    )
+
+
 
 
 # ---------------------------------------------------------------------------

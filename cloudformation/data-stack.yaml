@@ -161,6 +161,33 @@ Resources:
         Projection: { ProjectionType: ALL }
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
       TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+  
+  PatientWaitlistCounterTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: patient_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: patient_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  PatientSlotWaitlistTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: patient_slot_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: patient_slot_key
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
 
   HoldOffersTable:
     Type: AWS::DynamoDB::Table
@@ -476,3 +503,24 @@ Outputs:
     Value: !GetAtt RescheduleClaimsTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-RescheduleClaimsTableArn'
+  
+  PatientWaitlistCounterTableName:
+    Value: !Ref PatientWaitlistCounterTable
+    Export:
+      Name: !Sub '${AWS::StackName}-PatientWaitlistCounterTableName'
+
+  PatientSlotWaitlistTableName:
+    Value: !Ref PatientSlotWaitlistTable
+    Export:
+      Name: !Sub '${AWS::StackName}-PatientSlotWaitlistTableName'
+
+  PatientWaitlistCounterTableArn:
+    Value: !GetAtt PatientWaitlistCounterTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-PatientWaitlistCounterTableArn'
+
+  PatientSlotWaitlistTableArn:
+    Value: !GetAtt PatientSlotWaitlistTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-PatientSlotWaitlistTableArn'
+

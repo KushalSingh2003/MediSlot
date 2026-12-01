@@ -674,6 +674,14 @@ def reschedule_appointment(appointment_id):
                             slots = _response_data(
                                 slots_response
                             ).get("slots", [])
+                            all_slots = _response_data(slots_response).get("slots", [])
+                            print("Doctor ID:", doctor_id)
+                            print("Consultation Type ID:", consultation_type_id)
+                            print("From Date:", from_date)
+                            print("To Date:", to_date)
+
+                            print("Total slots returned by API:", len(all_slots))
+                            print("All API slots:", all_slots)
 
                             # Only show slots with available capacity
                             slots = [
@@ -681,6 +689,7 @@ def reschedule_appointment(appointment_id):
                                 if slot.get("availabilityStatus") == "AVAILABLE"
                                 and int(slot.get("freeSeats", 0)) > 0
                             ]
+                            print("Slots after filtering:", len(slots))
 
                         else:
                             flash(

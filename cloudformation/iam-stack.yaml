@@ -1101,6 +1101,31 @@ Resources:
                 - '${WaitlistTableArn}/index/*'
                 - WaitlistTableArn:
                     Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+                    # 8. Patient waitlist counter table
+          - Sid: AccessPatientWaitlistCounterTable
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+          # 9. Patient slot waitlist table (and its indexes)
+          - Sid: AccessPatientSlotWaitlistTable
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+            - !Sub
+              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
+              - TableName:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
   
   # ==========================================================================
   # Reschedule and Waitlist Lambda
@@ -1218,6 +1243,31 @@ Resources:
             Resource:
               - Fn::ImportValue:
                   !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableArn'
+                    # 8. Patient waitlist counter table
+          - Sid: AccessPatientWaitlistCounterTable
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+          # 9. Patient slot waitlist table (and its indexes)
+          - Sid: AccessPatientSlotWaitlistTable
+            Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+            - !Sub
+              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
+              - TableName:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
 
 
 Outputs:
