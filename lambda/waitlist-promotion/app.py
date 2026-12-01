@@ -1,10 +1,9 @@
-
 import os
 import json
 import logging
 import uuid
 from datetime import datetime, timezone, timedelta
-
+# comment to avoid flake8 error for unused import
 import boto3
 import pymysql
 from botocore.exceptions import ClientError
