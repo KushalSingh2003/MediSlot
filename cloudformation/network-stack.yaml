@@ -326,14 +326,17 @@ Resources:
         - medislot.appointments
         detail-type:
         - SlotSeatFreed
-      Targets:
-      - Id: SlotSeatFreedSnsTarget
-        Arn: !Ref AppointmentEventsTopic
-        InputTransformer:
-          InputPathsMap:
-            slotId: $.detail.slotId
-            appointmentId: $.detail.appointmentId
-          InputTemplate: '"A seat is available again for slot <slotId> after appointment <appointmentId> was cancelled."'
+        Targets:
+        - Id: SlotSeatFreedSnsTarget
+          Arn: !Ref AppointmentEventsTopic
+          InputTransformer:
+            InputPathsMap:
+              slotId: $.detail.slotId
+              appointmentId: $.detail.appointmentId
+            InputTemplate: '"A seat is available again for slot <slotId> after appointment <appointmentId> was cancelled."'
+
+      - Id: WaitlistPromotionQueueTarget
+        Arn: !GetAtt WaitlistPromotionQueue.Arn
 
   AppointmentCancelledRule:
     Type: AWS::Events::Rule
@@ -380,6 +383,42 @@ Resources:
           Condition:
             ArnEquals:
               aws:SourceArn: !GetAtt AppointmentCancelledRule.Arn
+    # ---------- Waitlist promotion SQS queues ----------
+
+  WaitlistPromotionDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  WaitlistPromotionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue'
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt WaitlistPromotionDLQ.Arn
+        maxReceiveCount: 5
+  WaitlistPromotionQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref WaitlistPromotionQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt WaitlistPromotionQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
 
 Outputs:
   VpcId:
@@ -410,3 +449,20 @@ Outputs:
     Value: !GetAtt MediSlotAppointmentEventBus.Arn
     Export:
       Name: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+    WaitlistPromotionQueueArn:
+    Description: ARN of the waitlist promotion SQS queue
+    Value: !GetAtt WaitlistPromotionQueue.Arn
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+
+  WaitlistPromotionQueueUrl:
+    Description: URL of the waitlist promotion SQS queue
+    Value: !Ref WaitlistPromotionQueue
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueUrl'
+
+  WaitlistPromotionDLQArn:
+    Description: ARN of the waitlist promotion dead-letter queue
+    Value: !GetAtt WaitlistPromotionDLQ.Arn
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionDLQArn'

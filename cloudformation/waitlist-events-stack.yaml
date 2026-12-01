@@ -12,48 +12,7 @@ Parameters:
   HoldMinutes: { Type: Number, Default: 15, MinValue: 1, MaxValue: 60 }
   LogRetentionDays: { Type: Number, Default: 14 }
 Resources:
-  WaitlistPromotionDLQ:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq'
-      MessageRetentionPeriod: 1209600
-      SqsManagedSseEnabled: true
-  WaitlistPromotionQueue:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue'
-      VisibilityTimeout: 180
-      MessageRetentionPeriod: 345600
-      SqsManagedSseEnabled: true
-      RedrivePolicy:
-        deadLetterTargetArn: !GetAtt WaitlistPromotionDLQ.Arn
-        maxReceiveCount: 5
-  PromotionQueuePolicy:
-    Type: AWS::SQS::QueuePolicy
-    Properties:
-      Queues: [!Ref WaitlistPromotionQueue]
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal: { Service: events.amazonaws.com }
-            Action: sqs:SendMessage
-            Resource: !GetAtt WaitlistPromotionQueue.Arn
-            Condition:
-              ArnEquals:
-                aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
-  SlotSeatFreedRule:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: !Sub '${ProjectName}-${Env}-slot-seat-freed'
-      EventBusName:
-        Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
-      EventPattern:
-        source: [medislot.appointments]
-        detail-type: [SlotSeatFreed]
-      Targets:
-        - Id: WaitlistPromotionQueueTarget
-          Arn: !GetAtt WaitlistPromotionQueue.Arn
+
   PromotionLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -108,7 +67,8 @@ Resources:
                     - TableArn: {Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'}
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, sqs:ChangeMessageVisibility]
-                Resource: !GetAtt WaitlistPromotionQueue.Arn
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
               - Effect: Allow
                 Action: [events:PutEvents]
                 Resource:
@@ -142,7 +102,8 @@ Resources:
   PromotionEventSource:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
-      EventSourceArn: !GetAtt WaitlistPromotionQueue.Arn
+      EventSourceArn:
+        Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
       FunctionName: !Ref PromotionFunction
       BatchSize: 1
       MaximumBatchingWindowInSeconds: 0
