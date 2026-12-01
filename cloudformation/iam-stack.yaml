@@ -1160,7 +1160,6 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:ConditionCheckItem
-                  - dynamodb:TransactWriteItems
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
                   - !Sub

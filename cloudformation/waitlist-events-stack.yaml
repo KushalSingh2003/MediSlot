@@ -45,7 +45,7 @@ Resources:
                 Resource:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
               - Effect: Allow
-                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:TransactWriteItems]
+                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
