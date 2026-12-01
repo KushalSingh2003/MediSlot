@@ -76,7 +76,7 @@
 
                 <div class="col-md-6 col-lg-4 mb-3">
 
-                    <div class="card shadow-sm h-100">
+                    <div class="card shadow-sm h-100" data-slot-id="{{ slot.slot_id }}">
                         <div class="card-body">
 
                             <h5>
@@ -106,7 +106,24 @@
                                 {% endif %}
                             </p>
 
-                            {% if slot.status == "FULL" %}
+                            {% set offer_match = namespace(item=none) %}
+                            {% for offer in waitlist_offers|default([]) %}
+                                {% if offer.slot_id|string == slot.slot_id|string %}
+                                    {% set offer_match.item = offer %}
+                                {% endif %}
+                            {% endfor %}
+                            {% if offer_match.item %}
+                                <div class="alert alert-primary">
+                                    <strong>A seat is available for you!</strong>
+                                    <div>Offer expires in <span class="offer-countdown" data-expires="{{ offer_match.item.expires_at }}">15:00</span></div>
+                                    <form method="POST" action="{{ url_for('patient.accept_waitlist_offer', offer_id=offer_match.item.offer_id) }}" class="mt-2">
+                                        <button class="btn btn-primary" type="submit">Accept &amp; Book</button>
+                                    </form>
+                                    <form method="POST" action="{{ url_for('patient.decline_waitlist_offer', offer_id=offer_match.item.offer_id) }}" class="mt-2">
+                                        <button class="btn btn-outline-secondary" type="submit">Decline</button>
+                                    </form>
+                                </div>
+                            {% elif slot.status == "FULL" %}
 
                                 <a href="{{ url_for(
                                     'patient.book_appointment',
@@ -154,4 +171,36 @@
 
 </div>
 
+
+<script>
+(function () {
+  function tick() {
+    document.querySelectorAll(".offer-countdown").forEach(function (node) {
+      var remaining = Math.max(0, Math.floor((Date.parse(node.dataset.expires) - Date.now()) / 1000));
+      node.textContent = remaining <= 0 ? "Expired" :
+        String(Math.floor(remaining / 60)).padStart(2, "0") + ":" +
+        String(remaining % 60).padStart(2, "0");
+      if (remaining <= 0) {
+        node.closest(".alert")?.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+        if (!node.dataset.reloaded) { node.dataset.reloaded = "1"; setTimeout(function () { location.reload(); }, 1000); }
+      }
+    });
+  }
+  tick(); setInterval(tick, 1000);
+  setInterval(function () {
+    fetch("{{ url_for('patient.waitlist_offers_data') }}", {credentials: "same-origin"})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.offers)) return;
+        var cards = document.querySelectorAll("[data-slot-id]");
+        var fresh = data.offers.some(function (offer) {
+          return Array.from(cards).some(function (card) {
+            return card.dataset.slotId === String(offer.slot_id) && !card.querySelector(".offer-countdown");
+          });
+        });
+        if (fresh) location.reload();
+      }).catch(function () {});
+  }, 12000);
+})();
+</script>
 {% endblock %}

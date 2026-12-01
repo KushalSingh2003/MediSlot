@@ -679,7 +679,7 @@ jobs:
   # VERIFY DEPLOYMENT
   # ==========================================================
   deploy-waitlist-events:
-    needs: run-db-migration
+    needs: deploy-api
     runs-on: ubuntu-latest
     environment: ${{ vars.DEPLOY_ENV }}
     steps:
@@ -697,7 +697,7 @@ jobs:
           aws cloudformation deploy \
             --template-file cloudformation/waitlist-events-stack.yaml \
             --stack-name "medislot-${DEPLOY_ENV}-waitlist-events" \
-            --parameter-overrides "Env=${DEPLOY_ENV}" "ProjectName=medislot" "ArtifactBucket=${LAMBDA_BUCKET}" "ArtifactPrefix=${ARTIFACT_PREFIX}" "SesFromAddress=${SES_FROM_ADDRESS}" \
+            --parameter-overrides "Env=${DEPLOY_ENV}" "ProjectName=medislot" "ArtifactBucket=${LAMBDA_BUCKET}" "ArtifactPrefix=${ARTIFACT_PREFIX}" "HoldMinutes=15" \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --region "$AWS_REGION"

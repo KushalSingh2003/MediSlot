@@ -1,18 +1,13 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: MediSlot event-driven waitlist promotion, hold expiry and email notifications
+Description: MediSlot in-app waitlist promotion and 15-minute hold expiry
 Parameters:
   Env: { Type: String, Default: dev, AllowedValues: [dev, prod] }
   ProjectName: { Type: String, Default: medislot }
   ArtifactBucket: { Type: String }
   ArtifactPrefix: { Type: String }
-  SesFromAddress:
-    Type: String
-    Default: ''
-    Description: Verified SES sender email. Leave blank to deploy with email sending disabled.
   HoldMinutes: { Type: Number, Default: 15, MinValue: 1, MaxValue: 60 }
   LogRetentionDays: { Type: Number, Default: 14 }
 Resources:
-
   PromotionLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -22,11 +17,6 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-hold-expiry-sweeper'
-      RetentionInDays: !Ref LogRetentionDays
-  NotificationLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-waitlist-notification'
       RetentionInDays: !Ref LogRetentionDays
   WaitlistLambdaRole:
     Type: AWS::IAM::Role
@@ -47,7 +37,6 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-promotion:*'
                   - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-hold-expiry-sweeper:*'
-                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-notification:*'
               - Effect: Allow
                 Action: [ssm:GetParameter]
                 Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/*'
@@ -56,7 +45,7 @@ Resources:
                 Resource:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
               - Effect: Allow
-                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:TransactWriteItems]
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
@@ -73,9 +62,6 @@ Resources:
                 Action: [events:PutEvents]
                 Resource:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
-              - Effect: Allow
-                Action: [ses:SendEmail, ses:SendRawEmail]
-                Resource: '*'
   PromotionFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -132,42 +118,6 @@ Resources:
       VpcConfig:
         SubnetIds: !Split [',', {Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'}]
         SecurityGroupIds: [{Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'}]
-  NotificationRule:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: !Sub '${ProjectName}-${Env}-waitlist-offer-notification'
-      EventBusName: {Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'}
-      EventPattern:
-        source: [medislot.waitlist]
-        detail-type: [WaitlistOfferCreated]
-      Targets: [{Id: WaitlistNotificationTarget, Arn: !GetAtt NotificationFunction.Arn}]
-  NotificationInvokePermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref NotificationFunction
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt NotificationRule.Arn
-  NotificationFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      FunctionName: !Sub '${ProjectName}-${Env}-waitlist-notification'
-      Runtime: python3.12
-      Handler: app.lambda_handler
-      Role: !GetAtt WaitlistLambdaRole.Arn
-      Code: {S3Bucket: !Ref ArtifactBucket, S3Key: !Sub '${ArtifactPrefix}/waitlist-notification.zip'}
-      Layers:
-        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-AuthDependenciesLayerArn'
-      MemorySize: 256
-      Timeout: 30
-      LoggingConfig: {LogFormat: JSON, LogGroup: !Ref NotificationLogGroup}
-      Environment:
-        Variables:
-          SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
-          SES_FROM_ADDRESS: !Ref SesFromAddress
-      VpcConfig:
-        SubnetIds: !Split [',', {Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'}]
-        SecurityGroupIds: [{Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'}]
   SweeperScheduleRole:
     Type: AWS::IAM::Role
     Properties:
@@ -190,25 +140,13 @@ Resources:
     Properties:
       Name: !Sub '${ProjectName}-${Env}-hold-expiry-every-minute'
       Description: Sweep expired 15-minute waitlist offers
-      FlexibleTimeWindow:
-       Mode: "OFF"
+      FlexibleTimeWindow: {Mode: OFF}
       ScheduleExpression: rate(1 minute)
       State: ENABLED
       Target:
         Arn: !GetAtt SweeperFunction.Arn
         RoleArn: !GetAtt SweeperScheduleRole.Arn
         RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
-
 Outputs:
-  WaitlistPromotionQueueArn:
-    Value:
-      Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
-
-  PromotionFunctionArn:
-    Value: !GetAtt PromotionFunction.Arn
-
-  SweeperFunctionArn:
-    Value: !GetAtt SweeperFunction.Arn
-
-  NotificationFunctionArn:
-    Value: !GetAtt NotificationFunction.Arn
+  PromotionFunctionArn: {Value: !GetAtt PromotionFunction.Arn}
+  SweeperFunctionArn: {Value: !GetAtt SweeperFunction.Arn}

@@ -1106,6 +1106,20 @@ Resources:
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
 
+              # Manage in-app waitlist offers (patient-scoped read and conditional actions)
+              - Sid: ManagePatientWaitlistOffers
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+                  - Fn::Sub:
+                      - '${HoldOffersTableArn}/index/*'
+                      - HoldOffersTableArn:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+
               # 8. Manage patient waitlist
               - Sid: ManagePatientWaitlist
                 Effect: Allow
@@ -1146,6 +1160,7 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:ConditionCheckItem
+                  - dynamodb:TransactWriteItems
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
                   - !Sub

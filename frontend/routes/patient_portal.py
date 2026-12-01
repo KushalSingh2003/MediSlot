@@ -2,7 +2,7 @@
 from functools import wraps
 import requests
 import uuid
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from services.api_client import APIClient
 from datetime import date, datetime
 
@@ -137,7 +137,14 @@ def doctor_detail(doctor_id):
     if not doctor:
         flash("Doctor not found.", "danger")
         return redirect(url_for("patient.dashboard"))
-    return render_template("patient_doctor.html", doctor=doctor, slots=slots, from_date=from_date, to_date=to_date)
+    offers = []
+    try:
+        offers_response = APIClient.request("GET", "/patients/me/waitlist-offers")
+        if offers_response.status_code == 200:
+            offers = _response_data(offers_response).get("offers", [])
+    except requests.RequestException:
+        current_app.logger.exception("Could not load waitlist offers on doctor booking screen")
+    return render_template("patient_doctor.html", doctor=doctor, slots=slots, from_date=from_date, to_date=to_date, waitlist_offers=offers)
 def _response_data(api_response):
     try:
         data = api_response.json()
@@ -262,6 +269,53 @@ def book_appointment(slot_id):
 
 
 
+@patient_bp.route("/waitlist-offers/data")
+@patient_login_required
+def waitlist_offers_data():
+    try:
+        result = APIClient.request("GET", "/patients/me/waitlist-offers")
+        if result.status_code == 200:
+            return jsonify(_response_data(result)), 200
+        return jsonify({"offers": []}), result.status_code
+    except requests.RequestException:
+        current_app.logger.exception("Could not refresh waitlist offers")
+        return jsonify({"offers": []}), 503
+
+
+@patient_bp.route("/waitlist-offers/<offer_id>/accept", methods=["POST"])
+@patient_login_required
+def accept_waitlist_offer(offer_id):
+    try:
+        result = APIClient.request("POST", f"/patients/me/waitlist-offers/{offer_id}/accept")
+        data = _response_data(result)
+        if result.status_code in (200, 201):
+            appointment_id = data.get("appointment_id")
+            flash("Waitlist offer accepted. Your appointment is confirmed.", "success")
+            if appointment_id:
+                return redirect(url_for("patient.appointment_detail", appointment_id=appointment_id))
+        else:
+            flash(_api_message(result, "This offer is no longer available."), "warning")
+    except requests.RequestException:
+        current_app.logger.exception("Could not accept waitlist offer")
+        flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
+    return redirect(request.referrer or url_for("patient.dashboard"))
+
+
+@patient_bp.route("/waitlist-offers/<offer_id>/decline", methods=["POST"])
+@patient_login_required
+def decline_waitlist_offer(offer_id):
+    try:
+        result = APIClient.request("POST", f"/patients/me/waitlist-offers/{offer_id}/decline")
+        if result.status_code == 200:
+            flash("Offer declined. The next eligible patient will be notified in their booking screen.", "success")
+        else:
+            flash(_api_message(result, "This offer is no longer available."), "warning")
+    except requests.RequestException:
+        current_app.logger.exception("Could not decline waitlist offer")
+        flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
+    return redirect(request.referrer or url_for("patient.dashboard"))
+
+
 @patient_bp.route("/appointments")
 @patient_login_required
 def appointments():
@@ -321,7 +375,6 @@ def appointment_detail(appointment_id):
     )
 
 
-
 @patient_bp.route(
     "/appointments/<int:appointment_id>/cancel",
     methods=["POST"],
@@ -333,49 +386,13 @@ def cancel_appointment(appointment_id):
             "DELETE",
             f"/patients/me/appointments/{appointment_id}",
         )
-
     except requests.RequestException:
-        current_app.logger.exception(
-            "Could not confirm appointment cancellation"
-        )
-
-        # The backend might have committed the cancellation
-        # even though the DELETE request timed out.
-        try:
-            status_response = APIClient.request(
-                "GET",
-                f"/patients/me/appointments/{appointment_id}",
-            )
-
-            if status_response.status_code == 200:
-                latest_data = _response_data(status_response)
-                appointment = latest_data.get(
-                    "appointment", latest_data
-                )
-
-                if appointment.get("status", "").upper() == "CANCELLED":
-                    flash(
-                        "Appointment cancelled successfully.",
-                        "success",
-                    )
-                    return redirect(
-                        url_for(
-                            "patient.appointment_detail",
-                            appointment_id=appointment_id,
-                        )
-                    )
-
-        except requests.RequestException:
-            current_app.logger.exception(
-                "Could not verify appointment status after cancellation timeout"
-            )
-
+        current_app.logger.exception("Could not confirm appointment cancellation")
         flash(
-            "We couldn't confirm the cancellation. "
-            "Please refresh the appointment details and check its status.",
+            "We couldn't confirm the cancellation. Check the appointment status "
+            "before trying again.",
             "warning",
         )
-
         return redirect(
             url_for(
                 "patient.appointment_detail",
@@ -384,26 +401,18 @@ def cancel_appointment(appointment_id):
         )
 
     data = _response_data(api_response)
-
     if api_response.status_code == 200:
         amount = data.get("refund_amount")
-
         if amount is not None:
             flash(
                 f"Appointment cancelled. Calculated refund: {amount}.",
                 "success",
             )
         else:
-            flash(
-                "Appointment cancelled successfully.",
-                "success",
-            )
+            flash("Appointment cancelled successfully.", "success")
     else:
         flash(
-            _api_message(
-                api_response,
-                "Unable to cancel appointment.",
-            ),
+            _api_message(api_response, "Unable to cancel appointment."),
             "danger",
         )
 
@@ -613,11 +622,19 @@ def waitlist_schedule(doctor_id):
         else:
             slots = slots_response.json().get("slots", [])
 
+        offers = []
+        try:
+            offers_response = APIClient.request("GET", "/patients/me/waitlist-offers")
+            if offers_response.status_code == 200:
+                offers = _response_data(offers_response).get("offers", [])
+        except requests.RequestException:
+            current_app.logger.exception("Could not load waitlist offers on waitlist schedule")
         return render_template(
             "patient_waitlist_schedule.html",
             doctor=doctor,
             slots=slots,
-            selected_date=selected_date
+            selected_date=selected_date,
+            waitlist_offers=offers
         )
 
     except requests.RequestException:

@@ -992,6 +992,9 @@ Resources:
           PATIENT_SLOT_WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
 
+          HOLD_OFFERS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
+
       VpcConfig:
         SubnetIds: !Split
           - ','

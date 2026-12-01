@@ -30,6 +30,7 @@ WAITLIST_COUNTER_TABLE_NAME = os.environ["WAITLIST_COUNTER_TABLE_NAME"]
 PATIENT_SLOT_WAITLIST_TABLE_NAME = os.environ[
     "PATIENT_SLOT_WAITLIST_TABLE_NAME"
 ]
+HOLD_OFFERS_TABLE_NAME = os.environ["HOLD_OFFERS_TABLE_NAME"]
 
 MAX_ACTIVE_WAITLISTS = 5
 
@@ -44,12 +45,12 @@ secretsmanager = boto3.client("secretsmanager")
 dynamodb = boto3.resource("dynamodb")
 events = boto3.client("events")
 cloudwatch = boto3.client("cloudwatch")
-dynamodb_client = boto3.client("dynamodb")
 
 idempotency_table = dynamodb.Table(IDEMPOTENCY_TABLE_NAME)
 waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
 waitlist_counter_table = dynamodb.Table(WAITLIST_COUNTER_TABLE_NAME)
 patient_slot_waitlist_table = dynamodb.Table(PATIENT_SLOT_WAITLIST_TABLE_NAME)
+hold_offers_table = dynamodb.Table(HOLD_OFFERS_TABLE_NAME)
 
 
 class ApiError(Exception):
@@ -731,7 +732,7 @@ def add_patient_to_waitlist(connection, patient_id, slot_id):
     }
 
     try:
-        dynamodb_client.transact_write_items(
+        dynamodb.meta.client.transact_write_items(
             TransactItems=[
                 {
                     "Update": {
@@ -1480,6 +1481,222 @@ def dispatch_outbox_event(event):
     return response(200, {"message": "Outbox dispatch completed"})
 
 
+
+def list_waitlist_offers(connection, patient_id):
+    now = datetime.now(timezone.utc).isoformat()
+    result = hold_offers_table.query(
+        IndexName="patient-index",
+        KeyConditionExpression=Key("patient_id").eq(str(patient_id)),
+        ScanIndexForward=True,
+    )
+    items = result.get("Items", [])
+    while result.get("LastEvaluatedKey"):
+        result = hold_offers_table.query(
+            IndexName="patient-index",
+            KeyConditionExpression=Key("patient_id").eq(str(patient_id)),
+            ScanIndexForward=True,
+            ExclusiveStartKey=result["LastEvaluatedKey"],
+        )
+        items.extend(result.get("Items", []))
+    active = [item for item in items if item.get("status") == "ACTIVE" and item.get("expires_at", "") > now]
+    if not active:
+        return response(200, {"offers": []})
+    offers_out = []
+    with connection.cursor() as cursor:
+        for item in active:
+            cursor.execute("""
+                SELECT s.slot_id, s.doctor_id, s.consultation_type_id,
+                       s.slot_date, s.start_time, s.end_time,
+                       d.name AS doctor_name
+                FROM appointment_slot s
+                JOIN doctor d ON d.doctor_id = s.doctor_id
+                WHERE s.slot_id = %s
+            """, (int(item["slot_id"]),))
+            slot = cursor.fetchone()
+            if not slot:
+                continue
+            offers_out.append({
+                "offer_id": item["offer_id"],
+                "slot_id": item["slot_id"],
+                "doctor_id": slot["doctor_id"],
+                "doctor_name": slot.get("doctor_name"),
+                "slot_date": str(slot["slot_date"]),
+                "start_time": str(slot["start_time"]),
+                "end_time": str(slot["end_time"]),
+                "expires_at": item["expires_at"],
+                "waitlist_id": item.get("waitlist_id"),
+            })
+    return response(200, {"offers": offers_out})
+
+
+def _finish_waitlist_registration(offer):
+    try:
+        dynamodb.meta.client.transact_write_items(TransactItems=[
+            {"Update": {
+                "TableName": waitlist_counter_table.table_name,
+                "Key": {"patient_id": {"S": str(offer["patient_id"])}},
+                "UpdateExpression": "SET active_count = active_count - :one",
+                "ConditionExpression": "active_count >= :one",
+                "ExpressionAttributeValues": {":one": {"N": "1"}},
+            }},
+            {"Delete": {
+                "TableName": patient_slot_waitlist_table.table_name,
+                "Key": {"patient_slot_key": {"S": str(offer["patient_id"]) + "#" + str(offer["slot_id"])}},
+                "ConditionExpression": "waitlist_id = :wid",
+                "ExpressionAttributeValues": {":wid": {"S": str(offer["waitlist_id"])}},
+            }},
+        ])
+    except ClientError:
+        logger.exception("Waitlist counter/uniqueness cleanup requires reconciliation for offer %s", offer.get("offer_id"))
+
+
+def accept_waitlist_offer(connection, patient_id, offer_id):
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    try:
+        offer = hold_offers_table.get_item(Key={"offer_id": offer_id}, ConsistentRead=True).get("Item")
+    except ClientError:
+        logger.exception("Could not read waitlist offer")
+        raise
+    if not offer or str(offer.get("patient_id")) != str(patient_id):
+        raise ApiError(404, "Waitlist offer not found")
+    if offer.get("status") == "ACCEPTED" and offer.get("appointment_id"):
+        return response(200, {"message": "Offer already accepted", "appointment_id": int(offer["appointment_id"])})
+    if offer.get("status") != "ACTIVE":
+        raise ApiError(409, "This offer is no longer available")
+    if offer.get("expires_at", "") <= now_iso:
+        raise ApiError(410, "This offer has expired")
+
+    try:
+        hold_offers_table.update_item(
+            Key={"offer_id": offer_id},
+            UpdateExpression="SET #s=:accepting",
+            ConditionExpression="#s=:active AND expires_at > :now AND patient_id=:pid",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":accepting": "ACCEPTING", ":active": "ACTIVE", ":now": now_iso, ":pid": str(patient_id)},
+        )
+    except hold_offers_table.meta.client.exceptions.ConditionalCheckFailedException:
+        raise ApiError(409, "This offer has expired or was already actioned")
+
+    try:
+        connection.begin()
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT h.slot_id, h.status, h.expires_at, s.doctor_id,
+                       s.consultation_type_id, s.slot_date, s.start_time,
+                       s.end_time, s.capacity, s.booked_count, s.held_count,
+                       dct.fee
+                FROM appointment_slot_holds h
+                JOIN appointment_slot s ON s.slot_id = h.slot_id
+                JOIN doctor_consultation_type dct
+                  ON dct.doctor_id = s.doctor_id
+                 AND dct.consultation_type_id = s.consultation_type_id
+                WHERE h.offer_id=%s AND h.patient_id=%s
+                FOR UPDATE
+            """, (offer_id, patient_id))
+            hold = cursor.fetchone()
+            if not hold or hold["status"] != "ACTIVE" or hold["expires_at"] <= now.replace(tzinfo=None):
+                raise ApiError(410, "This offer has expired")
+            cursor.execute("""
+                UPDATE appointment_slot_holds SET status='CONSUMED'
+                WHERE offer_id=%s AND status='ACTIVE'
+            """, (offer_id,))
+            if cursor.rowcount != 1:
+                raise ApiError(409, "This offer was already actioned")
+            cursor.execute("""
+                UPDATE appointment_slot
+                SET held_count=GREATEST(held_count-1,0),
+                    booked_count=booked_count+1,
+                    status=CASE WHEN booked_count+held_count>=capacity THEN 'FULL' ELSE 'AVAILABLE' END,
+                    version=version+1
+                WHERE slot_id=%s AND held_count>0 AND booked_count+held_count<=capacity
+            """, (hold["slot_id"],))
+            if cursor.rowcount != 1:
+                raise ApiError(409, "The reserved seat could not be confirmed")
+            booking_reference = "WAITLIST-" + uuid.uuid4().hex[:20].upper()
+            cursor.execute("""
+                INSERT INTO appointments (slot_id, patient_id, status, amount, booking_reference)
+                VALUES (%s, %s, 'BOOKED', %s, %s)
+            """, (hold["slot_id"], patient_id, hold["fee"], booking_reference))
+            appointment_id = cursor.lastrowid
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        # Revert claim only if SQL transaction did not consume the hold.
+        try:
+            hold_offers_table.update_item(
+                Key={"offer_id": offer_id},
+                UpdateExpression="SET #s=:active",
+                ConditionExpression="#s=:accepting",
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={":active": "ACTIVE", ":accepting": "ACCEPTING"},
+            )
+        except ClientError:
+            logger.exception("Offer claim could not be restored; reconciliation required")
+        raise
+
+    hold_offers_table.update_item(
+        Key={"offer_id": offer_id},
+        UpdateExpression="SET #s=:accepted, actioned_at=:now, appointment_id=:appointment_id",
+        ConditionExpression="#s=:accepting",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":accepted": "ACCEPTED", ":accepting": "ACCEPTING", ":now": now_iso, ":appointment_id": int(appointment_id)},
+    )
+    waitlist_table.update_item(
+        Key={"slot_id": str(offer["slot_id"]), "joined_key": offer["joined_key"]},
+        UpdateExpression="SET #s=:accepted, accepted_at=:now",
+        ConditionExpression="#s=:offered",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":accepted": "ACCEPTED", ":offered": "OFFERED", ":now": now_iso},
+    )
+    _finish_waitlist_registration(offer)
+    return response(201, {"message": "Waitlist offer accepted and appointment booked", "appointment_id": appointment_id})
+
+
+def decline_waitlist_offer(connection, patient_id, offer_id):
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    offer = hold_offers_table.get_item(Key={"offer_id": offer_id}, ConsistentRead=True).get("Item")
+    if not offer or str(offer.get("patient_id")) != str(patient_id):
+        raise ApiError(404, "Waitlist offer not found")
+    try:
+        hold_offers_table.update_item(
+            Key={"offer_id": offer_id},
+            UpdateExpression="SET #s=:declining",
+            ConditionExpression="#s=:active",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":declining": "DECLINING", ":active": "ACTIVE"},
+        )
+    except hold_offers_table.meta.client.exceptions.ConditionalCheckFailedException:
+        raise ApiError(409, "This offer is no longer available")
+    connection.begin()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE appointment_slot_holds SET status='RELEASED' WHERE offer_id=%s AND status='ACTIVE'", (offer_id,))
+            if cursor.rowcount == 1:
+                cursor.execute("""
+                    UPDATE appointment_slot
+                    SET held_count=GREATEST(held_count-1,0),
+                        status=CASE WHEN booked_count+held_count-1<capacity THEN 'AVAILABLE' ELSE status END,
+                        version=version+1
+                    WHERE slot_id=%s AND held_count>0
+                """, (int(offer["slot_id"]),))
+            cursor.execute("SELECT slot_date,start_time,end_time FROM appointment_slot WHERE slot_id=%s", (int(offer["slot_id"]),))
+            slot = cursor.fetchone()
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        hold_offers_table.update_item(Key={"offer_id": offer_id}, UpdateExpression="SET #s=:active", ConditionExpression="#s=:declining", ExpressionAttributeNames={"#s":"status"}, ExpressionAttributeValues={":active":"ACTIVE",":declining":"DECLINING"})
+        raise
+    hold_offers_table.update_item(Key={"offer_id": offer_id}, UpdateExpression="SET #s=:declined, actioned_at=:now", ConditionExpression="#s=:declining", ExpressionAttributeNames={"#s":"status"}, ExpressionAttributeValues={":declined":"DECLINED",":declining":"DECLINING",":now":now_iso})
+    waitlist_table.update_item(Key={"slot_id":str(offer["slot_id"]),"joined_key":offer["joined_key"]}, UpdateExpression="SET #s=:declined, declined_at=:now", ConditionExpression="#s=:offered", ExpressionAttributeNames={"#s":"status"}, ExpressionAttributeValues={":declined":"DECLINED",":offered":"OFFERED",":now":now_iso})
+    _finish_waitlist_registration(offer)
+    publish = events.put_events(Entries=[{"EventBusName":EVENT_BUS_NAME,"Source":"medislot.appointments","DetailType":"SlotSeatFreed","Detail":json.dumps({"eventId":"offer-declined-"+offer_id,"slotId":offer["slot_id"],"reason":"WAITLIST_OFFER_DECLINED"})}])
+    if publish.get("FailedEntryCount", 0):
+        logger.error("Could not publish seat-freed event after decline for %s", offer_id)
+    return response(200, {"message":"Offer declined. The next patient will be offered the seat."})
+
+
 def lambda_handler(event, context):
     request_id = getattr(context, "aws_request_id", "unknown")
     logger.info("Patient appointments request: request_id=%s", request_id)
@@ -1501,12 +1718,27 @@ def lambda_handler(event, context):
         patient_id = get_patient_id(event)
         path_parameters = event.get("pathParameters") or {}
         appointment_id = path_parameters.get("appointmentId")
+        offer_id = path_parameters.get("offerId")
+        resource_path = event.get("resource") or event.get("path") or event.get("rawPath") or ""
         logger.info("Request authorised. method=%s patient_id=%s appointment_id=%s request_id=%s",
                     method, patient_id, appointment_id, request_id)
 
         connection = get_connection()
 
-        if method == "POST":
+        if "/waitlist-offers" in resource_path:
+            if method == "GET":
+                result = list_waitlist_offers(connection, patient_id)
+            elif method == "POST" and offer_id:
+                action = resource_path.rstrip("/").split("/")[-1]
+                if action == "accept":
+                    result = accept_waitlist_offer(connection, patient_id, str(offer_id))
+                elif action == "decline":
+                    result = decline_waitlist_offer(connection, patient_id, str(offer_id))
+                else:
+                    raise ApiError(404, "Unknown waitlist offer action")
+            else:
+                raise ApiError(405, "Method not allowed for waitlist offers")
+        elif method == "POST":
             result = handle_booking(event, patient_id, connection)
         elif method == "DELETE":
             if not appointment_id:
@@ -1535,9 +1767,8 @@ def lambda_handler(event, context):
         logger.info("Request completed. method=%s status=%s request_id=%s",
                     method, result["statusCode"], request_id)
 
-        # Try to deliver queued events immediately. The scheduled
-        # invocation retries any events still pending.
-        dispatch_outbox(connection)
+        # Outbox delivery is handled by the scheduled dispatcher. Returning
+        # immediately keeps booking/cancellation API latency independent of EventBridge.
         return result
 
     except ApiError as exc:

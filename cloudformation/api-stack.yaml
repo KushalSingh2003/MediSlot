@@ -163,6 +163,35 @@ Resources:
       ParentId: !Ref PatientAppointmentIdResource
       PathPart: reschedule
 
+  # /patients/me/waitlist-offers and patient-scoped actions
+  PatientWaitlistOffersResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref PatientMeResource
+      PathPart: waitlist-offers
+
+  PatientWaitlistOfferIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref PatientWaitlistOffersResource
+      PathPart: '{offerId}'
+
+  PatientWaitlistOfferAcceptResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref PatientWaitlistOfferIdResource
+      PathPart: accept
+
+  PatientWaitlistOfferDeclineResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref PatientWaitlistOfferIdResource
+      PathPart: decline
+
   PatientRefundsResource:
     Type: AWS::ApiGateway::Resource
     Properties:
@@ -1075,6 +1104,57 @@ Resources:
           - LambdaArn:
               Fn::ImportValue:
                 Fn::Sub: '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
+
+  PatientWaitlistOffersGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref PatientWaitlistOffersResource
+      HttpMethod: GET
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+            - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+            - LambdaArn:
+                Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
+
+  PatientWaitlistOfferAcceptPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref PatientWaitlistOfferAcceptResource
+      HttpMethod: POST
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+            - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+            - LambdaArn:
+                Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
+
+  PatientWaitlistOfferDeclinePostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref PatientWaitlistOfferDeclineResource
+      HttpMethod: POST
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+            - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+            - LambdaArn:
+                Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
 
   PatientRefundsGetMethod:
     Type: AWS::ApiGateway::Method
