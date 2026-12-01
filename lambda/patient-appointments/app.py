@@ -1547,8 +1547,14 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
     except ClientError:
         logger.exception("Could not read waitlist offer")
         raise
-    if not offer or str(offer.get("patient_id")) != str(patient_id):
-        raise ApiError(404, "Waitlist offer not found")
+    if not offer:
+     raise ApiError(404, "Waitlist offer not found")
+    if str(offer.get("patient_id")) != str(patient_id):
+        raise ApiError(
+            403,
+            "This offer belongs to another patient. "
+            "Please log in using the account that received this offer."
+        )
     if offer.get("status") == "ACCEPTED" and offer.get("appointment_id"):
         return response(200, {"message": "Offer already accepted", "appointment_id": int(offer["appointment_id"])})
     if offer.get("status") != "ACTIVE":
@@ -1646,8 +1652,15 @@ def decline_waitlist_offer(connection, patient_id, offer_id):
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
     offer = hold_offers_table.get_item(Key={"offer_id": offer_id}, ConsistentRead=True).get("Item")
-    if not offer or str(offer.get("patient_id")) != str(patient_id):
+    if not offer:
         raise ApiError(404, "Waitlist offer not found")
+    if str(offer.get("patient_id")) != str(patient_id):
+        raise ApiError(
+            403,
+            "This offer belongs to another patient. "
+            
+        )
+    
     try:
         hold_offers_table.update_item(
             Key={"offer_id": offer_id},

@@ -362,8 +362,18 @@ def accept_waitlist_offer(offer_id):
             flash("Waitlist offer accepted. Your appointment is confirmed.", "success")
             if appointment_id:
                 return redirect(url_for("patient.appointment_detail", appointment_id=appointment_id))
+        elif result.status_code == 403:
+            flash(
+                "This offer belongs to another patient. "
+                "Please log in using the account that received this offer.",
+                "warning"
+            )
         else:
-            flash(_api_message(result, "This offer is no longer available."), "warning")
+            flash(
+                _api_message(result, "This offer is no longer available."),
+                "warning"
+            )
+        
     except requests.RequestException:
         current_app.logger.exception("Could not accept waitlist offer")
         flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
@@ -380,8 +390,17 @@ def decline_waitlist_offer(offer_id):
                 "Offer declined successfully. The next eligible patient will be notified.",
                 "success",
             )
+        elif result.status_code == 403:
+            flash(
+                "This offer belongs to another patient. "
+                "Please log in using the account that received this offer.",
+                "warning"
+            )
         else:
-            flash(_api_message(result, "This offer is no longer available."), "warning")
+            flash(
+                _api_message(result, "This offer is no longer available."),
+                "warning"
+            )
     except requests.RequestException:
         current_app.logger.exception("Could not decline waitlist offer")
         flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
