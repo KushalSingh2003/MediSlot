@@ -983,10 +983,7 @@ Resources:
 
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
-
-          WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-
+            
           WAITLIST_COUNTER_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
 
@@ -1016,7 +1013,7 @@ Resources:
     Properties:
       LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist'
       RetentionInDays: !Ref LogRetentionDays
-      
+
   RescheduleWaitlistFunction:
     Type: AWS::Lambda::Function
     Properties:
