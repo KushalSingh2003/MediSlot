@@ -44,6 +44,7 @@ secretsmanager = boto3.client("secretsmanager")
 dynamodb = boto3.resource("dynamodb")
 events = boto3.client("events")
 cloudwatch = boto3.client("cloudwatch")
+dynamodb_client = boto3.client("dynamodb")
 
 idempotency_table = dynamodb.Table(IDEMPOTENCY_TABLE_NAME)
 waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
@@ -730,7 +731,7 @@ def add_patient_to_waitlist(connection, patient_id, slot_id):
     }
 
     try:
-        dynamodb.meta.client.transact_write_items(
+        dynamodb_client.transact_write_items(
             TransactItems=[
                 {
                     "Update": {
