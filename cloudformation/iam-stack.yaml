@@ -1115,7 +1115,8 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
+                  
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
                   - Fn::Sub:
@@ -1130,7 +1131,8 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
+                  
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
 
@@ -1143,7 +1145,7 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
                   - !Sub
@@ -1224,7 +1226,7 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
                   - Fn::Sub:
@@ -1277,7 +1279,8 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
+                  
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
 
@@ -1290,7 +1293,7 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
-                  - dynamodb:TransactWriteItems
+                  - dynamodb:ConditionCheckItem
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
                   - !Sub
