@@ -316,6 +316,7 @@ Resources:
             appointmentId: $.detail.appointmentId
             patientId: $.detail.patientId
           InputTemplate: '"Appointment <appointmentId> booked for patient <patientId>."'
+  
   SlotSeatFreedRule:
     Type: AWS::Events::Rule
     Properties:
@@ -323,10 +324,10 @@ Resources:
       EventBusName: !Ref MediSlotAppointmentEventBus
       EventPattern:
         source:
-        - medislot.appointments
+          - medislot.appointments
         detail-type:
-        - SlotSeatFreed
-        Targets:
+          - SlotSeatFreed
+      Targets:
         - Id: SlotSeatFreedSnsTarget
           Arn: !Ref AppointmentEventsTopic
           InputTransformer:
@@ -334,9 +335,9 @@ Resources:
               slotId: $.detail.slotId
               appointmentId: $.detail.appointmentId
             InputTemplate: '"A seat is available again for slot <slotId> after appointment <appointmentId> was cancelled."'
+        - Id: WaitlistPromotionQueueTarget
+          Arn: !GetAtt WaitlistPromotionQueue.Arn
 
-      - Id: WaitlistPromotionQueueTarget
-        Arn: !GetAtt WaitlistPromotionQueue.Arn
 
   AppointmentCancelledRule:
     Type: AWS::Events::Rule
@@ -383,6 +384,15 @@ Resources:
           Condition:
             ArnEquals:
               aws:SourceArn: !GetAtt AppointmentCancelledRule.Arn
+        - Sid: AllowSlotSeatFreedRuleToPublish
+          Effect: Allow
+          Principal:
+            Service: events.amazonaws.com
+          Action: sns:Publish
+          Resource: !Ref AppointmentEventsTopic
+          Condition:
+            ArnEquals:
+              aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
     # ---------- Waitlist promotion SQS queues ----------
 
   WaitlistPromotionDLQ:
@@ -449,7 +459,7 @@ Outputs:
     Value: !GetAtt MediSlotAppointmentEventBus.Arn
     Export:
       Name: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
-    WaitlistPromotionQueueArn:
+  WaitlistPromotionQueueArn:
     Description: ARN of the waitlist promotion SQS queue
     Value: !GetAtt WaitlistPromotionQueue.Arn
     Export:
