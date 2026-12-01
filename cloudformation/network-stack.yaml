@@ -309,6 +309,19 @@ Resources:
       SecurityGroupIds:
         - !Ref EndpointSg
       PrivateDnsEnabled: true
+  SesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: UseInterfaceEndpoints
+    Properties:
+      VpcId: !Ref MediSlotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.email'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      SecurityGroupIds:
+        - !Ref EndpointSg
+      PrivateDnsEnabled: true
   RefundPolicyParameter:
     Type: AWS::SSM::Parameter
     Properties:
