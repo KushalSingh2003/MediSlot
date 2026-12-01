@@ -986,6 +986,8 @@ Resources:
             
           WAITLIST_COUNTER_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
 
           PATIENT_SLOT_WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
