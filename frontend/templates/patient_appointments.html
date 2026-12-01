@@ -559,8 +559,27 @@
                     <td class="amt">{{ appointment.amount }}</td>
                     <td><span class="cp-status">{{ appointment.status }}</span></td>
                     <td>
-                        <a class="btn-view" href="{{ url_for('patient.appointment_detail', appointment_id=appointment.appointment_id) }}">View</a>
-                    </td>
+    <div class="d-flex flex-column gap-2 align-items-start">
+
+        <!-- View Appointment -->
+        <a class="btn-view"
+           href="{{ url_for('patient.appointment_detail',
+           appointment_id=appointment.appointment_id) }}">
+            View
+        </a>
+
+        <!-- Reschedule Appointment -->
+        {% if appointment.status == 'BOOKED' %}
+        <a class="btn btn-outline-primary btn-sm"
+           href="{{ url_for('patient.reschedule_appointment',
+           appointment_id=appointment.appointment_id) }}">
+            <i class="bi bi-calendar-event"></i>
+            Reschedule
+        </a>
+        {% endif %}
+
+    </div>
+</td>
                 </tr>
             {% else %}
                 <tr><td colspan="7">You have no appointments.</td></tr>
