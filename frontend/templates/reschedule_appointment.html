@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container mt-4">
+
+    <h2>Reschedule Appointment</h2>
+
+    <p>Appointment ID: {{ appointment_id }}</p>
+
+    <p>Reschedule functionality will be implemented here.</p>
+
+    <a href="{{ url_for('patient.appointments') }}"
+       class="btn btn-secondary">
+        Back to Appointments
+    </a>
+
+</div>
+
+{% endblock %}

@@ -25,13 +25,13 @@
                     <div class="card shadow-sm h-100">
                         <div class="card-body">
 
-                            <h5 class="card-title">
+                            <h5 class="card-title mb-3">
                                 Waitlist Entry
                             </h5>
 
                             <p>
-                                <strong>Waitlist ID:</strong>
-                                {{ item.waitlist_id }}
+                                <strong>Doctor:</strong>
+                                {{ item.doctor_name or "Doctor details unavailable" }}
                             </p>
 
                             <p>
@@ -40,8 +40,21 @@
                             </p>
 
                             <p>
-                                <strong>Joined At:</strong>
-                                {{ item.joined_at }}
+                                <strong>Slot Date:</strong>
+                                {% if item.slot_date %}
+                                    {{ item.slot_date }}
+                                {% else %}
+                                    Not available
+                                {% endif %}
+                            </p>
+
+                            <p>
+                                <strong>Slot Timing:</strong>
+                                {% if item.start_time and item.end_time %}
+                                    {{ item.start_time }} - {{ item.end_time }}
+                                {% else %}
+                                    Not available
+                                {% endif %}
                             </p>
 
                             <p>

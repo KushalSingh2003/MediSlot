@@ -423,11 +423,46 @@ def waitlists():
         entries = []
     else:
         entries = data.get("waitlists", [])
+        # Fetch doctor names for each waitlist entry
+    for entry in entries:
+
+        doctor_id = entry.get("doctor_id")
+
+        if not doctor_id:
+            entry["doctor_name"] = "Doctor details unavailable"
+            continue
+
+        try:
+            doctor_response = APIClient.request(
+                "GET",
+                f"/doctors/{doctor_id}",
+                authenticated=False
+            )
+
+            if doctor_response.status_code == 200:
+                doctor_data = _response_data(doctor_response)
+                doctor = doctor_data.get("doctor", {})
+
+                entry["doctor_name"] = doctor.get(
+                    "name",
+                    "Doctor details unavailable"
+                )
+            else:
+                entry["doctor_name"] = "Doctor details unavailable"
+
+        except requests.RequestException:
+            current_app.logger.exception(
+                "Could not fetch doctor details for waitlist slot %s",
+                entry.get("slot_id")
+            )
+            entry["doctor_name"] = "Doctor details unavailable"
 
     return render_template(
         "patient_waitlists.html",
         waitlists=entries
     )
+
+    
 @patient_bp.route(
     "/waitlists/<waitlist_id>/delete",
     methods=["POST"]
@@ -530,3 +565,13 @@ def waitlist_schedule(doctor_id):
         )
         flash("Unable to connect to MediSlot.", "danger")
         return redirect(url_for("patient.dashboard"))
+@patient_bp.route(
+    "/appointments/<int:appointment_id>/reschedule",
+    methods=["GET"]
+)
+@patient_login_required
+def reschedule_appointment(appointment_id):
+    return render_template(
+        "reschedule_appointment.html",
+        appointment_id=appointment_id
+    )

@@ -993,12 +993,14 @@ def handle_reschedule(event, connection, patient_id, request_id):
 # GET /patients/me/waitlists
 # ---------------------------------------------------------------------------
 
-def handle_get_waitlists(patient_id, request_id):
+def handle_get_waitlists(patient_id, request_id, connection):
     if not WAITLIST_TABLE:
         raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
 
-    logger.info("WAITLIST_GET_START request_id=%s patient_id=%s",
-                request_id, patient_id)
+    logger.info(
+        "WAITLIST_GET_START request_id=%s patient_id=%s",
+        request_id, patient_id
+    )
 
     entries = []
     last_key = None
@@ -1008,32 +1010,76 @@ def handle_get_waitlists(patient_id, request_id):
             "IndexName": "patient-index",
             "KeyConditionExpression": Key("patient_id").eq(patient_id),
         }
+
         if last_key:
             query_args["ExclusiveStartKey"] = last_key
 
         result = WAITLIST_TABLE.query(**query_args)
         entries.extend(result.get("Items", []))
+
         last_key = result.get("LastEvaluatedKey")
         if not last_key:
             break
 
-    # joined_key is the DynamoDB sort key. If a separate waitlist_id attribute
-    # exists, use it; otherwise expose joined_key as the API waitlistId.
-    entries.sort(key=lambda item: str(item.get("created_at") or item.get("joined_key") or ""))
-
     output = []
-    for item in entries:
-        output.append({
-            "waitlist_id": item.get("waitlist_id") or item.get("joined_key"),
-            "patient_id": item.get("patient_id"),
-            "slot_id": item.get("slot_id"),
-            "joined_at": item.get("created_at") or item.get("joined_key"),
-            "status": item.get("status", "WAITING"),
+
+    if entries:
+        slot_ids = list({
+            int(item["slot_id"])
+            for item in entries
+            if item.get("slot_id") is not None
         })
 
-    logger.info("WAITLIST_GET_SUCCESS request_id=%s patient_id=%s count=%s",
-                request_id, patient_id, len(output))
-    return response(200, {"waitlists": output, "count": len(output)})
+        slot_details = {}
+
+        if slot_ids:
+            placeholders = ", ".join(["%s"] * len(slot_ids))
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT
+                        slot_id,
+                        doctor_id,
+                        slot_date,
+                        start_time,
+                        end_time
+                    FROM appointment_slot
+                    WHERE slot_id IN ({placeholders})
+                    """,
+                    tuple(slot_ids)
+                )
+
+                slot_details = {
+                    int(row["slot_id"]): row
+                    for row in cursor.fetchall()
+                }
+
+        for item in entries:
+            slot_id = item.get("slot_id")
+            slot = slot_details.get(int(slot_id)) if slot_id is not None else None
+
+            output.append({
+                "waitlist_id": item.get("waitlist_id") or item.get("joined_key"),
+                "patient_id": item.get("patient_id"),
+                "slot_id": slot_id,
+                "doctor_id": str(slot["doctor_id"]) if slot else None,
+                "slot_date": slot["slot_date"].isoformat() if slot else None,
+                "start_time": str(slot["start_time"]) if slot else None,
+                "end_time": str(slot["end_time"]) if slot else None,
+                "joined_at": item.get("created_at") or item.get("joined_key"),
+                "status": item.get("status", "WAITING"),
+            })
+
+    logger.info(
+        "WAITLIST_GET_SUCCESS request_id=%s patient_id=%s count=%s",
+        request_id, patient_id, len(output)
+    )
+
+    return response(200, {
+        "waitlists": output,
+        "count": len(output)
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1133,7 +1179,13 @@ def lambda_handler(event, context):
                     request_id, patient_id)
 
         if method == "GET":
-            return handle_get_waitlists(patient_id, request_id)
+            connection = get_db_connection(request_id)
+
+            return handle_get_waitlists(
+                patient_id,
+                request_id,
+                connection
+            )
 
         if method == "DELETE":
             return handle_delete_waitlist(event, patient_id, request_id)
