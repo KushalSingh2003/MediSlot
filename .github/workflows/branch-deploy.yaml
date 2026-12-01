@@ -641,8 +641,9 @@ jobs:
   # ==========================================================
   # API STACK
   # ==========================================================
+  
   deploy-api:
-    needs: run-db-migration
+    needs: deploy-iam
     runs-on: ubuntu-latest
     environment: ${{ vars.DEPLOY_ENV }}
 
@@ -655,25 +656,47 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Validate API Stack
+      - name: Upload API Template to S3
+        shell: bash
         run: |
+          set -euo pipefail
+
+          : "${LAMBDA_BUCKET:?LAMBDA_BUCKET is not set}"
+
+          TEMPLATE_KEY="cloudformation/api-stack-${DEPLOY_ENV}.yaml"
+
+          aws s3 cp cloudformation/api-stack.yaml \
+            "s3://${LAMBDA_BUCKET}/${TEMPLATE_KEY}" \
+            --region "$AWS_REGION"
+
+          echo "API_TEMPLATE_URL=https://${LAMBDA_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${TEMPLATE_KEY}" >> "$GITHUB_ENV"
+
+      - name: Validate API Stack
+        shell: bash
+        run: |
+          set -euo pipefail
+
           aws cloudformation validate-template \
-            --template-body file://cloudformation/api-stack.yaml \
+            --template-url "$API_TEMPLATE_URL" \
             --region "$AWS_REGION"
 
       - name: Deploy API Stack
         shell: bash
         run: |
           set -euo pipefail
+
           aws cloudformation deploy \
             --template-file cloudformation/api-stack.yaml \
             --stack-name "medislot-${DEPLOY_ENV}-api" \
+            --s3-bucket "$LAMBDA_BUCKET" \
+            --s3-prefix cloudformation \
             --parameter-overrides \
-            "Env=${DEPLOY_ENV}" \
-            "ProjectName=medislot" \
-             --capabilities CAPABILITY_NAMED_IAM \
+              "Env=${DEPLOY_ENV}" \
+              "ProjectName=medislot" \
+            --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --region "$AWS_REGION"
+
 
   # ==========================================================
   # VERIFY DEPLOYMENT
