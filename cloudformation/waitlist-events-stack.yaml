@@ -198,9 +198,17 @@ Resources:
         Arn: !GetAtt SweeperFunction.Arn
         RoleArn: !GetAtt SweeperScheduleRole.Arn
         RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+
 Outputs:
-  WaitlistPromotionQueueUrl: {Value: !Ref WaitlistPromotionQueue}
-  WaitlistPromotionDLQUrl: {Value: !Ref WaitlistPromotionDLQ}
-  PromotionFunctionArn: {Value: !GetAtt PromotionFunction.Arn}
-  SweeperFunctionArn: {Value: !GetAtt SweeperFunction.Arn}
-  NotificationFunctionArn: {Value: !GetAtt NotificationFunction.Arn}
+  WaitlistPromotionQueueArn:
+    Value:
+      Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+
+  PromotionFunctionArn:
+    Value: !GetAtt PromotionFunction.Arn
+
+  SweeperFunctionArn:
+    Value: !GetAtt SweeperFunction.Arn
+
+  NotificationFunctionArn:
+    Value: !GetAtt NotificationFunction.Arn
