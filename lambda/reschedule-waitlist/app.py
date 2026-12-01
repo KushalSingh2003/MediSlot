@@ -24,6 +24,7 @@ ssm = boto3.client("ssm")
 secretsmanager = boto3.client("secretsmanager")
 events = boto3.client("events")
 dynamodb = boto3.resource("dynamodb")
+dynamodb_client = boto3.client("dynamodb")
 
 ENV = os.environ.get("ENV", "dev")
 SSM_PREFIX = os.environ.get("SSM_PREFIX", f"/medislot/{ENV}")
@@ -1185,7 +1186,7 @@ def handle_delete_waitlist(event, patient_id, request_id):
     patient_slot_key = f"{patient_id}#{slot_id}"
 
     try:
-        dynamodb.meta.client.transact_write_items(
+        dynamodb_client.transact_write_items(
             TransactItems=[
                 {
                     "Delete": {
@@ -1216,11 +1217,13 @@ def handle_delete_waitlist(event, patient_id, request_id):
                             }
                         },
                         "ConditionExpression": (
-                            "waitlist_id = :waitlist_id"
+                            "attribute_not_exists(patient_slot_key) "
+                            "OR waitlist_id = :waitlist_id"
                         ),
                         "ExpressionAttributeValues": {
                             ":waitlist_id": {"S": str(waitlist_id)}
                         }
+                        
                     }
                 },
                 {
