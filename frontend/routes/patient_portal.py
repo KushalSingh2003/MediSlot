@@ -216,16 +216,32 @@ def book_appointment(slot_id):
     # Slot is full, but patient was successfully added to waitlist
     # Slot is full and the patient was added to the waitlist,
 # or the patient is already on the waitlist.
+    
+# Slot is full and patient was added to the waitlist
     elif api_response.status_code == 202:
+
+        waitlist = data.get("waitlist", data)
+
+        waitlist_id = waitlist.get("waitlist_id")
+        waitlist_slot_id = waitlist.get("slot_id", slot_id)
+        waitlist_status = waitlist.get("status", "WAITING")
 
         message = data.get(
             "message",
-            "Your waitlist request has been processed."
+            "Your waiting list request has been processed."
         )
 
         flash(message, "info")
 
-        return redirect(url_for("patient.appointments"))
+        return redirect(
+            url_for(
+                "patient.waitlist_confirmation",
+                waitlist_id=waitlist_id or "",
+                slot_id=waitlist_slot_id,
+                status=waitlist_status
+            )
+        )
+
 
         # Other booking errors
     else:
@@ -565,13 +581,204 @@ def waitlist_schedule(doctor_id):
         )
         flash("Unable to connect to MediSlot.", "danger")
         return redirect(url_for("patient.dashboard"))
+
+
 @patient_bp.route(
     "/appointments/<int:appointment_id>/reschedule",
-    methods=["GET"]
+    methods=["GET", "POST"]
 )
 @patient_login_required
 def reschedule_appointment(appointment_id):
+
+    try:
+        # 1. Fetch original appointment details
+        appointment_response = APIClient.request(
+            "GET",
+            f"/patients/me/appointments/{appointment_id}"
+        )
+
+        if appointment_response.status_code != 200:
+            flash("Unable to find appointment.", "danger")
+            return redirect(url_for("patient.appointments"))
+
+        appointment_data = _response_data(appointment_response)
+        appointment = appointment_data.get("appointment", appointment_data)
+
+        # 2. Get original doctor ID
+        doctor_id = appointment.get("doctor_id")
+
+        if not doctor_id:
+            flash("Doctor information is unavailable.", "danger")
+            return redirect(url_for("patient.appointments"))
+
+        # 3. Fetch doctor details
+        doctor_response = APIClient.request(
+            "GET",
+            f"/doctors/{doctor_id}",
+            authenticated=False
+        )
+
+        if doctor_response.status_code != 200:
+            flash("Unable to load doctor details.", "danger")
+            return redirect(url_for("patient.appointments"))
+
+        doctor = _response_data(doctor_response).get("doctor", {})
+
+        # 4. Read selected date range
+        from_date = request.form.get("from_date", "")
+        to_date = request.form.get("to_date", "")
+
+        slots = []
+
+        if request.method == "POST":
+
+            if not from_date or not to_date:
+                flash("Please select both dates.", "danger")
+
+            else:
+                try:
+                    start_date = date.fromisoformat(from_date)
+                    end_date = date.fromisoformat(to_date)
+
+                    if start_date < date.today():
+                        flash("From date cannot be in the past.", "danger")
+
+                    elif end_date < start_date:
+                        flash("To date cannot be before From date.", "danger")
+
+                    elif (end_date - start_date).days > 30:
+                        flash("Please select a date range of up to 31 days.", "danger")
+
+                    else:
+                        # 5. Fetch slots for the original doctor
+                        consultation_type_id = appointment.get(
+                            "consultation_type_id"
+                        )
+
+                        params = {
+                            "from": from_date,
+                            "to": to_date
+                        }
+
+                        if consultation_type_id is not None:
+                            params["consultationTypeId"] = consultation_type_id
+
+                        slots_response = APIClient.request(
+                            "GET",
+                            f"/doctors/{doctor_id}/slots",
+                            authenticated=False,
+                            params=params
+                        )
+
+                        if slots_response.status_code == 200:
+                            slots = _response_data(
+                                slots_response
+                            ).get("slots", [])
+
+                            # Only show slots with available capacity
+                            slots = [
+                                slot for slot in slots
+                                if slot.get("availabilityStatus") == "AVAILABLE"
+                                and int(slot.get("freeSeats", 0)) > 0
+                            ]
+
+                        else:
+                            flash(
+                                _api_message(
+                                    slots_response,
+                                    "Unable to load available slots."
+                                ),
+                                "danger"
+                            )
+
+                except ValueError:
+                    flash("Invalid date format.", "danger")
+
+    except requests.RequestException:
+        current_app.logger.exception(
+            "Unable to load reschedule appointment details"
+        )
+        flash("Unable to connect to MediSlot.", "danger")
+        return redirect(url_for("patient.appointments"))
+
     return render_template(
         "reschedule_appointment.html",
-        appointment_id=appointment_id
+        appointment=appointment,
+        doctor=doctor,
+        appointment_id=appointment_id,
+        from_date=from_date,
+        to_date=to_date,
+        slots=slots
+    )
+@patient_bp.route(
+    "/appointments/<int:appointment_id>/confirm-reschedule",
+    methods=["POST"]
+)
+@patient_login_required
+def confirm_reschedule(appointment_id):
+    new_slot_id = request.form.get("new_slot_id")
+
+    if not new_slot_id:
+        flash("Please select a slot.", "danger")
+        return redirect(
+            url_for(
+                "patient.reschedule_appointment",
+                appointment_id=appointment_id
+            )
+        )
+
+    try:
+        api_response = APIClient.request(
+            "POST",
+            f"/patients/me/appointments/{appointment_id}/reschedule",
+            json={
+                "new_slot_id": int(new_slot_id)
+            }
+        )
+
+        if api_response.status_code in (200, 201):
+            data = _response_data(api_response)
+            flash(
+                data.get(
+                    "message",
+                    "Appointment rescheduled successfully."
+                ),
+                "success"
+            )
+            return redirect(url_for("patient.appointments"))
+
+        flash(
+            _api_message(
+                api_response,
+                "Unable to reschedule appointment."
+            ),
+            "danger"
+        )
+
+    except requests.RequestException:
+        flash(
+            "Unable to connect to the server. Please try again.",
+            "danger"
+        )
+    except ValueError:
+        flash("Invalid slot selected.", "danger")
+
+    return redirect(
+        url_for(
+            "patient.reschedule_appointment",
+            appointment_id=appointment_id
+        )
+    )
+@patient_bp.route("/waitlists/confirmation")
+@patient_login_required
+def waitlist_confirmation():
+    waitlist = {
+        "waitlist_id": request.args.get("waitlist_id"),
+        "slot_id": request.args.get("slot_id"),
+        "status": "WAITING"
+    }
+
+    return render_template(
+        "waitlist_confirmation.html",
+        waitlist=waitlist
     )
