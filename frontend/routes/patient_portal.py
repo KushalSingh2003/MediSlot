@@ -321,6 +321,7 @@ def appointment_detail(appointment_id):
     )
 
 
+
 @patient_bp.route(
     "/appointments/<int:appointment_id>/cancel",
     methods=["POST"],
@@ -332,13 +333,49 @@ def cancel_appointment(appointment_id):
             "DELETE",
             f"/patients/me/appointments/{appointment_id}",
         )
+
     except requests.RequestException:
-        current_app.logger.exception("Could not confirm appointment cancellation")
+        current_app.logger.exception(
+            "Could not confirm appointment cancellation"
+        )
+
+        # The backend might have committed the cancellation
+        # even though the DELETE request timed out.
+        try:
+            status_response = APIClient.request(
+                "GET",
+                f"/patients/me/appointments/{appointment_id}",
+            )
+
+            if status_response.status_code == 200:
+                latest_data = _response_data(status_response)
+                appointment = latest_data.get(
+                    "appointment", latest_data
+                )
+
+                if appointment.get("status", "").upper() == "CANCELLED":
+                    flash(
+                        "Appointment cancelled successfully.",
+                        "success",
+                    )
+                    return redirect(
+                        url_for(
+                            "patient.appointment_detail",
+                            appointment_id=appointment_id,
+                        )
+                    )
+
+        except requests.RequestException:
+            current_app.logger.exception(
+                "Could not verify appointment status after cancellation timeout"
+            )
+
         flash(
-            "We couldn't confirm the cancellation. Check the appointment status "
-            "before trying again.",
+            "We couldn't confirm the cancellation. "
+            "Please refresh the appointment details and check its status.",
             "warning",
         )
+
         return redirect(
             url_for(
                 "patient.appointment_detail",
@@ -347,18 +384,26 @@ def cancel_appointment(appointment_id):
         )
 
     data = _response_data(api_response)
+
     if api_response.status_code == 200:
         amount = data.get("refund_amount")
+
         if amount is not None:
             flash(
                 f"Appointment cancelled. Calculated refund: {amount}.",
                 "success",
             )
         else:
-            flash("Appointment cancelled successfully.", "success")
+            flash(
+                "Appointment cancelled successfully.",
+                "success",
+            )
     else:
         flash(
-            _api_message(api_response, "Unable to cancel appointment."),
+            _api_message(
+                api_response,
+                "Unable to cancel appointment.",
+            ),
             "danger",
         )
 
