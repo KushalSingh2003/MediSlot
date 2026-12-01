@@ -1,8 +1,11 @@
+
 import os
 import json
 import logging
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 import boto3
 import pymysql
@@ -29,6 +32,7 @@ secrets_manager = boto3.client("secretsmanager")
 
 ENVIRONMENT = os.environ["ENV"]
 SSM_PREFIX = os.environ["SSM_PREFIX"]
+TIMEZONE = os.environ.get("TIMEZONE", "Asia/Kolkata")
 # Cached configuration and database credentials.
 _db_config = None
 
@@ -193,6 +197,12 @@ def parse_active(value):
     return value
 
 
+def parse_confirm(event):
+    """True when the request carries ?confirm=true."""
+    params = event.get("queryStringParameters") or {}
+    return str(params.get("confirm", "")).strip().lower() == "true"
+
+
 def parse_body(event):
     body = event.get("body")
 
@@ -235,6 +245,8 @@ def consultation_type_exists(cursor, consultation_type_id):
     )
 
     return cursor.fetchone()
+
+
 def list_all_consultation_types(cursor):
     cursor.execute(
         """
@@ -248,6 +260,8 @@ def list_all_consultation_types(cursor):
     )
 
     return cursor.fetchall()
+
+
 def get_all_consultation_types(connection):
     with connection.cursor() as cursor:
         items = list_all_consultation_types(cursor)
@@ -289,6 +303,41 @@ def list_consultation_types(cursor, doctor_id):
         row["active"] = bool(row["active"])
 
     return rows
+
+
+def find_upcoming_appointments_for_type(
+    cursor, doctor_id, consultation_type_id
+):
+    """
+    Appointments from today onwards that sit in this doctor's slots
+    of the given consultation type.
+
+    If your appointments table has a status column (for example
+    CANCELLED), add a condition such as
+        AND a.status <> 'CANCELLED'
+    so cancelled appointments do not trigger the warning.
+    """
+    today = datetime.now(ZoneInfo(TIMEZONE)).date()
+
+    cursor.execute(
+        """
+        SELECT
+            s.slot_id AS slotId,
+            s.slot_date AS slotDate,
+            s.start_time AS startTime,
+            s.end_time AS endTime
+        FROM appointment_slot AS s
+        INNER JOIN appointments AS a
+            ON a.slot_id = s.slot_id
+        WHERE s.doctor_id = %s
+          AND s.consultation_type_id = %s
+          AND s.slot_date >= %s
+        ORDER BY s.slot_date, s.start_time
+        """,
+        (doctor_id, consultation_type_id, today),
+    )
+
+    return cursor.fetchall()
 
 
 # --------------------------------------------------
@@ -513,6 +562,7 @@ def delete_consultation_type(connection, doctor_id, event):
         })
 
     consultation_type_id = parse_positive_id(raw_id)
+    confirmed = parse_confirm(event)
 
     with connection.cursor() as cursor:
         cursor.execute(
@@ -533,6 +583,35 @@ def delete_consultation_type(connection, doctor_id, event):
                 )
             })
 
+        # Warn before deleting a type that has upcoming appointments.
+        # The client must repeat the request with ?confirm=true to go ahead.
+        if not confirmed:
+            appointments = find_upcoming_appointments_for_type(
+                cursor, doctor_id, consultation_type_id
+            )
+
+            if appointments:
+                logger.info(
+                    "Delete needs confirmation: doctor_id=%s "
+                    "type_id=%s appointments=%s",
+                    doctor_id,
+                    consultation_type_id,
+                    len(appointments),
+                )
+
+                return response(409, {
+                    "message": (
+                        "This consultation type has upcoming "
+                        "appointments booked in your slots. "
+                        "Do you want to continue?"
+                    ),
+                    "requiresConfirmation": True,
+                    "consultationTypeId": consultation_type_id,
+                    "appointmentCount": len(appointments),
+                    # First 10 only, enough for the confirmation popup.
+                    "appointments": appointments[:10],
+                })
+
         cursor.execute(
             """
             DELETE FROM doctor_consultation_type
@@ -545,9 +624,11 @@ def delete_consultation_type(connection, doctor_id, event):
     connection.commit()
 
     logger.info(
-        "Consultation type removed: doctor_id=%s type_id=%s",
+        "Consultation type removed: doctor_id=%s type_id=%s "
+        "confirmed=%s",
         doctor_id,
         consultation_type_id,
+        confirmed,
     )
 
     return response(200, {

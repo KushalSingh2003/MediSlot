@@ -1,3 +1,4 @@
+
 import os
 import json
 import logging
@@ -137,35 +138,45 @@ def get_db_connection():
 
 
 # =========================================================
-# REFUND INTEGRATION POINT
+# REFUND LEDGER
 # =========================================================
 
-def process_full_refund(appointment):
-    """
-    Payment gateway integration belongs here.
+def record_full_refund(cursor, appointment):
+    """Record a 100% doctor-cancellation refund; this does not transfer money."""
+    refund_amount = Decimal(str(appointment["amount"])).quantize(
+        Decimal("0.01")
+    )
+    if refund_amount < 0:
+        raise ValueError("Appointment amount cannot be negative.")
 
-    This function must:
-      1. Find the original successful payment.
-      2. Calculate the refundable amount.
-      3. Request a 100% refund from the payment gateway.
-      4. Use an idempotency key to prevent duplicate refunds.
-      5. Update the existing payment record with the refund result.
-
-    This implementation deliberately does not claim that a refund
-    has happened because no payment gateway or payment schema
-    has been provided yet.
-    """
-
-    logger.warning(
-        "Refund not initiated: payment gateway integration is "
-        "not configured. appointment_id=%s",
-        appointment["appointment_id"]
+    reason = "Your appointment was cancelled by the doctor"
+    cursor.execute(
+        """
+        INSERT INTO refund_ledger (
+            appointment_id,
+            patient_id,
+            refund_percent,
+            refund_amount,
+            reason
+        )
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (
+            appointment["appointment_id"],
+            appointment["patient_id"],
+            100,
+            refund_amount,
+            reason,
+        ),
     )
 
     return {
         "appointmentId": appointment["appointment_id"],
-        "refundStatus": "NOT_CONFIGURED",
-        "message": "Payment gateway integration is required."
+        "patientId": appointment["patient_id"],
+        "refundPercent": 100,
+        "refundAmount": str(refund_amount),
+        "refundStatus": "RECORDED",
+        "reason": reason,
     }
 
 
@@ -248,7 +259,8 @@ def cancel_doctor_slot(doctor_id, slot_id):
                     appointment_id,
                     patient_id,
                     slot_id,
-                    status
+                    status,
+                    amount
                 FROM appointments
                 WHERE slot_id = %s
                   AND status = 'BOOKED'
@@ -293,6 +305,18 @@ def cancel_doctor_slot(doctor_id, slot_id):
 
                 cancelled_count = cursor.rowcount
 
+            refund_results = []
+
+            if cancelled_count != len(booked_appointments):
+                raise RuntimeError(
+                    "Not all booked appointments were cancelled."
+                )
+
+            for appointment in booked_appointments:
+                refund_results.append(
+                    record_full_refund(cursor, appointment)
+                )
+
             # ---------------------------------------------
             # STEP 7: COMMIT TRANSACTION
             # ---------------------------------------------
@@ -307,57 +331,19 @@ def cancel_doctor_slot(doctor_id, slot_id):
                 cancelled_count
             )
 
-        # ---------------------------------------------
-        # STEP 8: PROCESS REFUNDS AFTER COMMIT
-        # ---------------------------------------------
-
-        refund_results = []
-
-        for appointment in booked_appointments:
-
-            try:
-
-                refund_result = process_full_refund(
-                    appointment
-                )
-
-                refund_results.append(refund_result)
-
-            except Exception:
-
-                logger.exception(
-                    "Refund processing failed. appointment_id=%s",
-                    appointment["appointment_id"]
-                )
-
-                refund_results.append({
-                    "appointmentId": appointment["appointment_id"],
-                    "refundStatus": "FAILED"
-                })
+        refund_recorded = len(refund_results)
 
         # ---------------------------------------------
-        # STEP 9: BUILD RESPONSE
+        # STEP 8: BUILD RESPONSE
         # ---------------------------------------------
-
-        refund_initiated = sum(
-            1 for item in refund_results
-            if item["refundStatus"] == "INITIATED"
-        )
-
-        refund_not_configured = sum(
-            1 for item in refund_results
-            if item["refundStatus"] == "NOT_CONFIGURED"
-        )
-
-        refund_failed = sum(
-            1 for item in refund_results
-            if item["refundStatus"] == "FAILED"
-        )
 
         return {
             "success": True,
             "statusCode": 200,
-            "message": "Slot successfully cancelled.",
+            "message": (
+                "Slot cancelled and full refund entries recorded. "
+                "No payment transfer was made."
+            ),
             "slot": {
                 "slotId": slot["slot_id"],
                 "date": slot["slot_date"],
@@ -370,9 +356,8 @@ def cancel_doctor_slot(doctor_id, slot_id):
             },
             "refunds": {
                 "total": len(booked_appointments),
-                "initiated": refund_initiated,
-                "notConfigured": refund_not_configured,
-                "failed": refund_failed,
+                "recorded": refund_recorded,
+                "moneyTransferred": False,
                 "details": refund_results
             }
         }

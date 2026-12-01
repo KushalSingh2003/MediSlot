@@ -1,0 +1,157 @@
+
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container mt-4">
+
+    <div class="mb-4">
+        <h2>Doctor Waitlist Schedule</h2>
+        <p class="text-muted">
+            Select a date to view available and full appointment slots.
+        </p>
+    </div>
+
+    <!-- Doctor information -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h4>
+                Dr. {{ doctor.firstName }}
+                {{ doctor.lastName }}
+            </h4>
+
+            <p class="text-muted mb-0">
+                {{ doctor.specialisation }}
+            </p>
+        </div>
+    </div>
+
+    <!-- Date selection -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+
+            <form method="GET"
+                  action="{{ url_for(
+                      'patient.waitlist_schedule',
+                      doctor_id=doctor.doctorId
+                  ) }}">
+
+                <div class="row align-items-end">
+
+                    <div class="col-md-4">
+                        <label class="form-label">
+                            Select Appointment Date
+                        </label>
+
+                        <input
+                            type="date"
+                            name="date"
+                            class="form-control"
+                            value="{{ selected_date }}"
+                            required
+                        >
+                    </div>
+
+                    <div class="col-md-2">
+                        <button type="submit"
+                                class="btn btn-primary">
+                            View Schedule
+                        </button>
+                    </div>
+
+                </div>
+            </form>
+
+        </div>
+    </div>
+
+    <!-- Schedule -->
+    <h4 class="mb-3">Available Schedule</h4>
+
+    {% if slots %}
+
+        <div class="row">
+
+            {% for slot in slots %}
+
+                <div class="col-md-6 col-lg-4 mb-3">
+
+                    <div class="card shadow-sm h-100">
+                        <div class="card-body">
+
+                            <h5>
+                                Slot #{{ slot.slot_id }}
+                            </h5>
+
+                            <p>
+                                <strong>Time:</strong>
+                                {{ slot.start_time }}
+                            </p>
+
+                            <p>
+                                <strong>Status:</strong>
+
+                                {% if slot.status == "AVAILABLE" %}
+                                    <span class="badge bg-success">
+                                        AVAILABLE
+                                    </span>
+                                {% elif slot.status == "FULL" %}
+                                    <span class="badge bg-danger">
+                                        FULL
+                                    </span>
+                                {% else %}
+                                    <span class="badge bg-secondary">
+                                        {{ slot.status }}
+                                    </span>
+                                {% endif %}
+                            </p>
+
+                            {% if slot.status == "FULL" %}
+
+                                <a href="{{ url_for(
+                                    'patient.book_appointment',
+                                    slot_id=slot.slot_id
+                                ) }}"
+                                   class="btn btn-warning">
+                                    Join Waitlist
+                                </a>
+
+                            {% elif slot.status == "AVAILABLE" %}
+
+                                <a href="{{ url_for(
+                                    'patient.book_appointment',
+                                    slot_id=slot.slot_id
+                                ) }}"
+                                   class="btn btn-primary">
+                                    Book Appointment
+                                </a>
+
+                            {% endif %}
+
+                        </div>
+                    </div>
+
+                </div>
+
+            {% endfor %}
+
+        </div>
+
+    {% else %}
+
+        <div class="alert alert-info">
+            No appointment slots found for the selected date.
+        </div>
+
+    {% endif %}
+
+    <div class="mt-4">
+        <a href="{{ url_for('patient.waitlists') }}"
+           class="btn btn-outline-primary">
+            My Waitlists
+        </a>
+    </div>
+
+</div>
+
+{% endblock %}
