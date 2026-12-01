@@ -1,7 +1,7 @@
 
 from datetime import date, datetime
 from functools import wraps
-
+# just a comment to avoid flake8 error for unused import
 import requests
 
 from flask import (
