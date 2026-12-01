@@ -212,27 +212,7 @@ def request_fingerprint(slot_id):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def metric(name, value=1, dimensions=None):
-    try:
-        datum = {
-            "MetricName": name,
-            "Unit": "Count",
-            "Value": value,
-        }
-        if dimensions:
-            datum["Dimensions"] = [
-                {"Name": key, "Value": str(val)}
-                for key, val in dimensions.items()
-            ]
 
-        cloudwatch.put_metric_data(
-            Namespace=f"{os.environ.get('PROJECT_NAME', 'medislot')}/{ENV}/Appointments",
-            MetricData=[datum],
-        )
-    except (BotoCoreError, ClientError):
-        # Metrics are observability signals; a metrics outage must not
-        # undo an already-committed booking or cancellation.
-        logger.exception("Could not publish metric %s", name)
 
 
 
@@ -939,7 +919,7 @@ def book_appointment(connection, patient_id, slot_id, key):
                                    slot_id, slot["version"], attempt + 1)
                     connection.rollback()
                     last_conflict = True
-                    metric("BookingConflictRetries", 1)
+                    
                     if attempt + 1 < BOOKING_MAX_ATTEMPTS:
                         time.sleep(
                             min(0.025 * (2 ** attempt), 0.2)
@@ -1380,7 +1360,7 @@ def cancel_appointment(connection, patient_id, appointment_id):
                     patient_id,
                     refund_percent,
                     refund_amount,
-                    f"PATIENT_CANCELLED_{tier}",
+                    f"Cancelled By You",
                 ),
             )
             logger.info("Refund ledger entry created. appointment_id=%s refund_amount=%s", appointment_id, refund_amount)
@@ -1400,6 +1380,12 @@ def cancel_appointment(connection, patient_id, appointment_id):
                 "AppointmentCancelled",
                 common_detail,
             )
+            logger.info(
+                "AppointmentCancelled event inserted into event_outbox. "
+                "appointment_id=%s slot_id=%s",
+                appointment_id,
+                appointment["slot_id"],
+            )
             insert_outbox_event(
                 cursor,
                 "SlotSeatFreed",
@@ -1413,6 +1399,12 @@ def cancel_appointment(connection, patient_id, appointment_id):
                     "endTime": str(appointment["end_time"]),
                 },
             )
+            logger.info(
+                "SlotSeatFreed event inserted into event_outbox. "
+                "appointment_id=%s slot_id=%s",
+                appointment_id,
+                appointment["slot_id"],
+            )
 
         connection.commit()
         logger.info("Cancellation committed. appointment_id=%s slot_id=%s", appointment_id, appointment["slot_id"])
@@ -1425,11 +1417,7 @@ def cancel_appointment(connection, patient_id, appointment_id):
         connection.rollback()
         raise
 
-    metric(
-        "CancellationsByTier",
-        1,
-        {"RefundTier": tier},
-    )
+    
 
     return response(200, {
         "message": "Appointment cancelled",

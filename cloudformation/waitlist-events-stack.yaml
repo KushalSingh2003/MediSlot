@@ -32,6 +32,10 @@ Parameters:
   LogRetentionDays:
     Type: Number
     Default: 14
+  FrontendBaseUrl:
+    Type: String
+    Default: ''
+    Description: Public HTTPS URL of the MediSlot Flask frontend
 
 Resources:
 
@@ -287,7 +291,8 @@ Resources:
       Environment:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
-          SES_FROM_ADDRESS: !Ref SesFromAddress
+          SES_FROM_ADDRESS: 'kushalsingh99807@gmail.com'
+          FRONTEND_BASE_URL: !Ref FrontendBaseUrl
 
       VpcConfig:
         SubnetIds:
