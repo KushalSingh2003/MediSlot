@@ -22,6 +22,7 @@ env:
   ACCESS_TOKEN_TTL: ${{ vars.ACCESS_TOKEN_TTL_MINUTES }}
   REFRESH_TOKEN_TTL: ${{ vars.REFRESH_TOKEN_TTL_DAYS }}
   BCRYPT_WORK_FACTOR: ${{ vars.BCRYPT_WORK_FACTOR }}
+  SES_FROM_ADDRESS: ${{ vars.SES_FROM_ADDRESS }}
   PASSWORD_MIN_LENGTH: ${{ vars.PASSWORD_MIN_LENGTH }}
   JWT_ISSUER: ${{ vars.JWT_ISSUER }}
   LAMBDA_BUCKET: ${{ vars.LAMBDA_BUCKET }}
@@ -59,7 +60,8 @@ jobs:
             cloudformation/data-stack.yaml \
             cloudformation/iam-stack.yaml \
             cloudformation/application-stack.yaml \
-            cloudformation/api-stack.yaml 
+            cloudformation/api-stack.yaml \
+            cloudformation/waitlist-events-stack.yaml
           do
             echo "Linting ${template}"
             test -f "$template"
@@ -283,7 +285,10 @@ jobs:
             slot-materializer \
             doctor-shift \
             patient-appointments \
-            reschedule-waitlist
+            reschedule-waitlist \
+            waitlist-promotion \
+            hold-expiry-sweeper \
+            waitlist-notification
           do
             test -f "lambda/${function}/app.py" || {
               echo "Missing lambda/${function}/app.py"
@@ -343,7 +348,10 @@ jobs:
             slot-materializer \
             doctor-shift \
             patient-appointments \
-            reschedule-waitlist
+            reschedule-waitlist \
+            waitlist-promotion \
+            hold-expiry-sweeper \
+            waitlist-notification
           do
             (
               cd "lambda/${function}"
@@ -396,7 +404,10 @@ jobs:
             slot-materializer \
             doctor-shift \
             patient-appointments \
-            reschedule-waitlist
+            reschedule-waitlist \
+            waitlist-promotion \
+            hold-expiry-sweeper \
+            waitlist-notification
           do
             aws s3 cp \
               "$RUNNER_TEMP/${artifact}.zip" \
@@ -518,7 +529,10 @@ jobs:
             slot-materializer \
             doctor-shift \
             patient-appointments \
-            reschedule-waitlist
+            reschedule-waitlist \
+            waitlist-promotion \
+            hold-expiry-sweeper \
+            waitlist-notification
           do
             echo "Checking ${artifact}.zip"
             aws s3api head-object \
@@ -664,8 +678,32 @@ jobs:
   # ==========================================================
   # VERIFY DEPLOYMENT
   # ==========================================================
+  deploy-waitlist-events:
+    needs: run-db-migration
+    runs-on: ubuntu-latest
+    environment: ${{ vars.DEPLOY_ENV }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Validate event-driven waitlist stack
+        run: aws cloudformation validate-template --template-body file://cloudformation/waitlist-events-stack.yaml --region "$AWS_REGION"
+      - name: Deploy event-driven waitlist stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws cloudformation deploy \
+            --template-file cloudformation/waitlist-events-stack.yaml \
+            --stack-name "medislot-${DEPLOY_ENV}-waitlist-events" \
+            --parameter-overrides "Env=${DEPLOY_ENV}" "ProjectName=medislot" "ArtifactBucket=${LAMBDA_BUCKET}" "ArtifactPrefix=${ARTIFACT_PREFIX}" "SesFromAddress=${SES_FROM_ADDRESS}" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --region "$AWS_REGION"
+
   validate-deployment:
-    needs: deploy-api
+    needs: [deploy-api, deploy-waitlist-events]
     runs-on: ubuntu-latest
     environment: ${{ vars.DEPLOY_ENV }}
 

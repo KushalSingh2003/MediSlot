@@ -1335,3 +1335,7 @@ Outputs:
     Value: !GetAtt RescheduleWaitlistFunction.Arn
     Export:
       Name: !Sub '${AWS::StackName}-RescheduleWaitlistFunctionArn'
+
+  AuthDependenciesLayerArn:
+    Value: !Ref AuthDependenciesLayer
+    Export: { Name: !Sub '${AWS::StackName}-AuthDependenciesLayerArn' }

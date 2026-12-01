@@ -867,6 +867,7 @@ def book_appointment(connection, patient_id, slot_id, key):
                         s.end_time,
                         s.capacity,
                         s.booked_count,
+                        s.held_count,
                         s.version,
                         s.status,
                         dct.fee
@@ -899,7 +900,7 @@ def book_appointment(connection, patient_id, slot_id, key):
                 # If the slot has reached its capacity, send the patient to the waitlist.
                 if (
                     slot["status"] == "FULL"
-                    or slot["booked_count"] >= slot["capacity"]
+                    or slot["booked_count"] + slot.get("held_count", 0) >= slot["capacity"]
                 ):
                     logger.info(
                         "Requested slot is full. patient_id=%s slot_id=%s",
@@ -918,14 +919,14 @@ def book_appointment(connection, patient_id, slot_id, key):
                     UPDATE appointment_slot
                     SET booked_count = booked_count + 1,
                         status = CASE
-                            WHEN booked_count + 1 >= capacity THEN 'FULL'
+                            WHEN booked_count + held_count + 1 >= capacity THEN 'FULL'
                             ELSE 'AVAILABLE'
                         END,
                         version = version + 1
                     WHERE slot_id = %s
                         AND version = %s
                         AND status = 'AVAILABLE'
-                        AND booked_count < capacity
+                        AND booked_count + held_count < capacity
                     """,
                     (slot_id, slot["version"]),
                 )
@@ -992,7 +993,7 @@ def book_appointment(connection, patient_id, slot_id, key):
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT capacity, booked_count, status
+                SELECT capacity, booked_count, held_count, status
                 FROM appointment_slot
                 WHERE slot_id = %s
                 """,
@@ -1004,7 +1005,7 @@ def book_appointment(connection, patient_id, slot_id, key):
 
             if (
                 current["status"] == "FULL"
-                or current["booked_count"] >= current["capacity"]
+                or current["booked_count"] + current.get("held_count", 0) >= current["capacity"]
             ):
                 raise SlotFullError(slot_id)
 
@@ -1346,7 +1347,7 @@ def cancel_appointment(connection, patient_id, appointment_id):
                 UPDATE appointment_slot
                 SET booked_count = booked_count - 1,
                     status = CASE
-                        WHEN booked_count - 1 < capacity THEN 'AVAILABLE'
+                        WHEN booked_count - 1 + held_count < capacity THEN 'AVAILABLE'
                         ELSE status
                     END,
                     version = version + 1

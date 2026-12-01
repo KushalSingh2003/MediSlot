@@ -127,3 +127,17 @@ The EC2 Flask application remains an API client and now exposes `/patient/login`
 
 ### Deployed integration tests
 `tests/integration/test_patient_domain.py` exercises patient registration/login, profile CRUD, patient identity isolation, doctor search, public doctor profile, and slot availability against the deployed API. The deployment workflow invokes the idempotent DB migration before deploying the API and runs this suite after stack validation. The GitHub Actions deployment role must permit `lambda:InvokeFunction` on `medislot-${DEPLOY_ENV}-db-migration`.
+
+## Event-driven waitlist promotion (added)
+
+The event-driven workflow is defined in `cloudformation/waitlist-events-stack.yaml` and its Lambda handlers are in:
+
+- `lambda/waitlist-promotion/` — consumes `SlotSeatFreed` messages from SQS and creates a 15-minute offer for the earliest eligible `WAITING` entry.
+- `lambda/hold-expiry-sweeper/` — runs every minute through EventBridge Scheduler, expires offers, releases held seats, and republishes `SlotSeatFreed`.
+- `lambda/waitlist-notification/` — sends offer emails through SES when a verified `SesFromAddress` is configured.
+
+The data model now has `appointment_slot.held_count` and an `appointment_slot_holds` idempotency ledger. Existing booking SQL accounts for held seats so an ordinary booking cannot take a seat currently offered to a waitlisted patient. Reschedules now publish a `SlotSeatFreed` outbox event for the original slot.
+
+The GitHub workflow packages and deploys these additions. Set the GitHub Actions variable `SES_FROM_ADDRESS` to a verified SES sender address to enable emails; if it is blank, the notification Lambda logs that email is disabled. Ensure the deployment region has SES out of sandbox / recipient verification as appropriate.
+
+**Important:** the existing API does not yet include an endpoint for a patient to accept an active offer. The offer lifecycle and expiry infrastructure are present, but do not treat the waitlist offer as a confirmed appointment until an authenticated accept-offer API is added. That API must atomically convert the RDS hold ledger from `ACTIVE` to `CONVERTED`, decrement `held_count`, increment `booked_count`, create the appointment, and conditionally transition the DynamoDB offer from `ACTIVE` to `ACCEPTED` with compensation/reconciliation for the cross-store boundary.

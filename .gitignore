@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+flask_session/
+**/flask_session/
+node_modules/
+.DS_Store
