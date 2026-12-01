@@ -1005,6 +1005,18 @@ Resources:
   # Reschedule and Waitlist Lambda
   # Handles appointment rescheduling and patient waitlist operations.
   # ==========================================================================
+  
+  RescheduleWaitlistLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W84
+            reason: Customer-managed KMS keys are not permitted in this project.
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist'
+      RetentionInDays: !Ref LogRetentionDays
+      
   RescheduleWaitlistFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -1053,7 +1065,7 @@ Resources:
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
 
-          PATIENT_WAITLIST_COUNTER_TABLE_NAME:
+          WAITLIST_COUNTER_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
 
           PATIENT_SLOT_WAITLIST_TABLE_NAME:
