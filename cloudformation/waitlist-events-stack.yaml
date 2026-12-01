@@ -229,7 +229,8 @@ Resources:
     Properties:
       Name: !Sub '${ProjectName}-${Env}-hold-expiry-every-minute'
       Description: Sweep expired 15-minute waitlist offers
-      FlexibleTimeWindow: {Mode: OFF}
+      FlexibleTimeWindow:
+       Mode: "OFF"
       ScheduleExpression: rate(1 minute)
       State: ENABLED
       Target:
