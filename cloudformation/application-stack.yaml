@@ -950,6 +950,7 @@ Resources:
       LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-patient-appointments'
       RetentionInDays: !Ref LogRetentionDays
 
+  
   PatientAppointmentsFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -964,7 +965,7 @@ Resources:
         S3Bucket: !Ref ArtifactBucket
         S3Key: !Sub '${ArtifactPrefix}/patient-appointments.zip'
       Layers:
-      - !Ref AuthDependenciesLayer
+        - !Ref AuthDependenciesLayer
       MemorySize: 512
       Timeout: 25
       TracingConfig:
@@ -976,34 +977,29 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
+
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
+
           WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-          PATIENT_WAITLIST_COUNTER_TABLE_NAME:
+
+          WAITLIST_COUNTER_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
 
           PATIENT_SLOT_WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
-          
+
       VpcConfig:
         SubnetIds: !Split
           - ','
           - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'
         SecurityGroupIds:
-        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
-  RescheduleWaitlistLogGroup:
-    Type: AWS::Logs::LogGroup
-    Metadata:
-      cfn_nag:
-        rules_to_suppress:
-        - id: W84
-          reason: Customer-managed KMS keys are not permitted in this project.
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist'
-      RetentionInDays: !Ref LogRetentionDays
+          - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
+
   
   # ==========================================================================
   # Reschedule and Waitlist Lambda

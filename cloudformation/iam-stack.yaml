@@ -1011,134 +1011,159 @@ Resources:
             - lambda:InvokeFunction
             Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-${Env}-slot-materializer'
           
+    
   PatientAppointmentsRole:
     Type: AWS::IAM::Role
     Metadata:
       cfn_nag:
         rules_to_suppress:
-        - id: W28
-          reason: Explicit role name is required for cross-stack references.
+          - id: W28
+            reason: Explicit role name is required for cross-stack references.
+
     Properties:
       RoleName: !Sub '${ProjectName}-${Env}-patient-appointments-role'
+
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
-        - Effect: Allow
-          Principal:
-            Service: lambda.amazonaws.com
-          Action: sts:AssumeRole
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
       ManagedPolicyArns:
-      - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+
       Policies:
-      - PolicyName: patient-appointments-access
-        PolicyDocument:
-          Version: '2012-10-17'
-          Statement:
-          - Sid: Logs
-            Effect: Allow
-            Action:
-            - logs:CreateLogStream
-            - logs:PutLogEvents
-            Resource: !Sub
-              'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-patient-appointments:*'
+        - PolicyName: patient-appointments-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
 
-          - Sid: ReadDatabaseSettings
-            Effect: Allow
-            Action:
-            - ssm:GetParameter
-            - ssm:GetParameters
-            Resource:
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/endpoint'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/port'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/name'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/username'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/secret-arn'
+              # 1. CloudWatch Logs
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-patient-appointments:*'
 
-          - Sid: ReadDatabaseSecret
-            Effect: Allow
-            Action:
-            - secretsmanager:GetSecretValue
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
-          - Sid: ReadRefundPolicy
-            Effect: Allow
-            Action:
-            - ssm:GetParameter
-            Resource:
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/refunds/policy'
+              # 2. Read database settings from SSM
+              - Sid: ReadDatabaseSettings
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/endpoint'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/port'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/name'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/username'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/secret-arn'
 
-          - Sid: PublishAppointmentEvents
-            Effect: Allow
-            Action:
-            - events:PutEvents
-            Resource:
-              Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+              # 3. Read database secret
+              - Sid: ReadDatabaseSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
 
-          - Sid: PublishAppointmentMetrics
-            Effect: Allow
-            Action:
-            - cloudwatch:PutMetricData
-            Resource: '*'
-            Condition:
-              StringEquals:
-                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
-          - Sid: ManageAppointmentIdempotency
-            Effect: Allow
-            Action:
-            - dynamodb:PutItem
-            - dynamodb:GetItem
-            - dynamodb:UpdateItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
-          - Sid: ManagePatientWaitlist
-            Effect: Allow
-            Action:
-            - dynamodb:Query
-            - dynamodb:PutItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-            - Fn::Sub:
-                - '${WaitlistTableArn}/index/*'
-                - WaitlistTableArn:
-                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-                    # 8. Patient waitlist counter table
-          - Sid: AccessPatientWaitlistCounterTable
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:PutItem
-            - dynamodb:UpdateItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+              # 4. Read refund policy
+              - Sid: ReadRefundPolicy
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/refunds/policy'
 
-          # 9. Patient slot waitlist table (and its indexes)
-          - Sid: AccessPatientSlotWaitlistTable
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:Query
-            - dynamodb:PutItem
-            - dynamodb:UpdateItem
-            - dynamodb:DeleteItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
-            - !Sub
-              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
-              - TableName:
-                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
-  
+              # 5. Publish appointment events
+              - Sid: PublishAppointmentEvents
+                Effect: Allow
+                Action:
+                  - events:PutEvents
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+
+              # 6. Publish appointment metrics
+              - Sid: PublishAppointmentMetrics
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
+
+              # 7. Manage appointment idempotency
+              - Sid: ManageAppointmentIdempotency
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+
+              # 8. Manage patient waitlist
+              - Sid: ManagePatientWaitlist
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+                  - Fn::Sub:
+                      - '${WaitlistTableArn}/index/*'
+                      - WaitlistTableArn:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+
+              # 9. Access patient waitlist counter table
+              - Sid: AccessPatientWaitlistCounterTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+              # 10. Access patient-slot uniqueness table
+              - Sid: AccessPatientSlotWaitlistTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+                  - !Sub
+                      - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
+                      - TableName:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+
   # ==========================================================================
   # Reschedule and Waitlist Lambda
   # RDS configuration read, waitlist read/delete, idempotency,
   # EventBridge publishing, CloudWatch logs and metrics.
   # ==========================================================================
+  
   RescheduleWaitlistRole:
     Type: AWS::IAM::Role
     Metadata:
       cfn_nag:
         rules_to_suppress:
-        - id: W28
-          reason: Explicit role name is required for cross-stack references.
+          - id: W28
+            reason: Explicit role name is required for cross-stack references.
 
     Properties:
       RoleName: !Sub '${ProjectName}-${Env}-reschedule-waitlist-role'
@@ -1146,128 +1171,133 @@ Resources:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
-        - Effect: Allow
-          Principal:
-            Service: lambda.amazonaws.com
-          Action: sts:AssumeRole
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
 
       ManagedPolicyArns:
-      - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
 
       Policies:
-      - PolicyName: reschedule-waitlist-access
-        PolicyDocument:
-          Version: '2012-10-17'
-          Statement:
+        - PolicyName: reschedule-waitlist-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
 
-          # 1. CloudWatch Logs
-          - Sid: Logs
-            Effect: Allow
-            Action:
-            - logs:CreateLogStream
-            - logs:PutLogEvents
-            Resource:
-            - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist:*'
+              # 1. CloudWatch Logs
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-reschedule-waitlist:*'
 
-          # 2. Read RDS connection parameters from SSM
-          - Sid: ReadDatabaseSettings
-            Effect: Allow
-            Action:
-            - ssm:GetParameter
-            - ssm:GetParameters
-            Resource:
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/endpoint'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/port'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/name'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/username'
-            - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/secret-arn'
+              # 2. Read RDS connection parameters from SSM
+              - Sid: ReadDatabaseSettings
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/endpoint'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/port'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/name'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/username'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/secret-arn'
 
-          # 3. Retrieve RDS credentials from Secrets Manager
-          - Sid: ReadDatabaseSecret
-            Effect: Allow
-            Action:
-            - secretsmanager:GetSecretValue
-            Resource:
-              Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+              # 3. Retrieve RDS credentials from Secrets Manager
+              - Sid: ReadDatabaseSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
 
-          # 4. Read and remove patient waitlist entries
-          - Sid: WaitlistTableAccess
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:Query
-            - dynamodb:DeleteItem
-            Resource:
-            - !Sub
-              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}'
-              - TableName:
-                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+              # 4. Read and manage patient waitlist entries
+              - Sid: WaitlistTableAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+                  - Fn::Sub:
+                      - '${WaitlistTableArn}/index/*'
+                      - WaitlistTableArn:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
 
-            - !Sub
-              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
-              - TableName:
-                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+              # 5. Idempotency table access
+              - Sid: ManageIdempotency
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
 
-          # 5. Idempotency table access
-          - Sid: ManageIdempotency
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:PutItem
-            - dynamodb:UpdateItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+              # 6. Publish appointment events to EventBridge
+              - Sid: PublishAppointmentEvents
+                Effect: Allow
+                Action:
+                  - events:PutEvents
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
 
-          # 6. Publish appointment events to EventBridge
-          - Sid: PublishAppointmentEvents
-            Effect: Allow
-            Action:
-            - events:PutEvents
-            Resource:
-              Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+              # 7. Publish CloudWatch custom metrics
+              - Sid: PublishAppointmentMetrics
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
 
-          # 7. Publish CloudWatch custom metrics
-          - Sid: PublishAppointmentMetrics
-            Effect: Allow
-            Action:
-            - cloudwatch:PutMetricData
-            Resource: '*'
-            Condition:
-              StringEquals:
-                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
-          - Sid: AccessRescheduleClaimsTable
-            Effect: Allow
-            Action:
-              - dynamodb:PutItem
-              - dynamodb:UpdateItem
-            Resource:
-              - Fn::ImportValue:
-                  !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableArn'
-                    # 8. Patient waitlist counter table
-          - Sid: AccessPatientWaitlistCounterTable
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:PutItem
-            - dynamodb:UpdateItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+              # 8. Access reschedule claims table
+              - Sid: AccessRescheduleClaimsTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableArn'
 
-          # 9. Patient slot waitlist table (and its indexes)
-          - Sid: AccessPatientSlotWaitlistTable
-            Effect: Allow
-            Action:
-            - dynamodb:GetItem
-            - dynamodb:Query
-            - dynamodb:PutItem
-            - dynamodb:UpdateItem
-            - dynamodb:DeleteItem
-            Resource:
-            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
-            - !Sub
-              - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
-              - TableName:
-                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+              # 9. Access patient waitlist counter table
+              - Sid: AccessPatientWaitlistCounterTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+              # 10. Access patient-slot uniqueness table
+              - Sid: AccessPatientSlotWaitlistTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+                  - !Sub
+                      - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
+                      - TableName:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+
 
 
 Outputs:
