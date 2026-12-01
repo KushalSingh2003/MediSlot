@@ -25,6 +25,9 @@ Conditions:
   UseInterfaceEndpoints: !Equals [ !Ref CreateInterfaceEndpoints, 'true' ]
 
 Resources:
+  # Waitlist infrastructure owned by the network stack: queue/DLQ and the
+  # existing SlotSeatFreed EventBridge rule target. The consumer Lambda lives
+  # in waitlist-events-stack.yaml and imports these resources.
   WaitlistPromotionDLQ:
     Type: AWS::SQS::Queue
     Properties:

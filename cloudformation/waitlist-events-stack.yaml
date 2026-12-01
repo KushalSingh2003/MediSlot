@@ -8,6 +8,9 @@ Parameters:
   HoldMinutes: { Type: Number, Default: 15, MinValue: 1, MaxValue: 60 }
   LogRetentionDays: { Type: Number, Default: 14 }
 Resources:
+  # This stack owns only the waitlist-processing consumers and scheduler.
+  # The EventBridge bus/rules and promotion SQS queue/DLQ are owned by
+  # network-stack.yaml and are referenced here through Fn::ImportValue.
   PromotionLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -140,7 +143,7 @@ Resources:
     Properties:
       Name: !Sub '${ProjectName}-${Env}-hold-expiry-every-minute'
       Description: Sweep expired 15-minute waitlist offers
-      FlexibleTimeWindow: {Mode: OFF}
+      FlexibleTimeWindow: {Mode: "OFF"}
       ScheduleExpression: rate(1 minute)
       State: ENABLED
       Target:
