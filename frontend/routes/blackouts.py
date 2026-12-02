@@ -1,4 +1,218 @@
 
+# from functools import wraps
+
+# import requests
+# from flask import (
+#     Blueprint,
+#     session,
+#     redirect,
+#     url_for,
+#     flash,
+#     render_template,
+#     request
+# )
+
+# from services.api_client import APIClient
+
+
+# blackouts_bp = Blueprint("blackouts", __name__)
+
+
+# def login_required(view):
+#     @wraps(view)
+#     def wrapped(*args, **kwargs):
+#         if not session.get("access_token"):
+#             flash("Please log in to continue.", "warning")
+#             return redirect(url_for("auth.login"))
+
+#         return view(*args, **kwargs)
+
+#     return wrapped
+
+
+# @blackouts_bp.route("/blackouts", methods=["GET"])
+# @login_required
+# def index():
+#     blackouts = []
+
+#     try:
+#         response = APIClient.request(
+#             "GET",
+#             "/doctors/me/blackouts"
+#         )
+
+#         if response.status_code == 200:
+#             data = response.json()
+#             blackouts = data.get("blackouts", [])
+#         else:
+#             flash(
+#                 "Unable to load blackout dates.",
+#                 "danger"
+#             )
+
+#     except requests.RequestException:
+#         flash(
+#             "Unable to connect to the MediSlot API.",
+#             "danger"
+#         )
+
+#     except ValueError:
+#         flash(
+#             "The API returned an invalid response.",
+#             "danger"
+#         )
+
+#     return render_template(
+#         "blackouts.html",
+#         blackouts=blackouts
+#     )
+
+
+# @blackouts_bp.route("/blackouts/add", methods=["POST"])
+# @login_required
+# def add_blackout():
+#     blackout_date = request.form.get(
+#         "blackoutDate", ""
+#     ).strip()
+
+#     if not blackout_date:
+#         flash(
+#             "Please select a blackout date.",
+#             "warning"
+#         )
+#         return redirect(url_for("blackouts.index"))
+
+#     try:
+#         response = APIClient.request(
+#             "POST",
+#             "/doctors/me/blackouts",
+#             json={
+#                 "blackoutDate": blackout_date
+#             }
+#         )
+
+#         data = response.json()
+
+#         if response.status_code == 201 and data.get("success"):
+
+#             slots = data.get("slots", {})
+#             appointments = data.get("appointments", {})
+#             waitlist_cleanup = data.get("waitlistCleanup", {})
+
+#             # Blackout success message
+#             flash(
+#                 data.get(
+#                     "message",
+#                     "Blackout date added successfully."
+#                 ),
+#                 "success"
+#             )
+
+#             # Number of slots closed
+#             if slots.get("closed", 0):
+#                 flash(
+#                     f"{slots['closed']} slot(s) closed.",
+#                     "info"
+#                 )
+
+#             # Number of appointments cancelled
+#             if appointments.get("cancelled", 0):
+#                 flash(
+#                     f"{appointments['cancelled']} appointment(s) cancelled.",
+#                     "warning"
+#                 )
+
+#             # Number of waitlist patients released
+#             if waitlist_cleanup.get("waitlistDeleted", 0):
+#                 flash(
+#                     f"{waitlist_cleanup['waitlistDeleted']} waitlist patient(s) released from their slot.",
+#                     "info"
+#                 )
+
+#             # Number of hold offers deleted
+#             if waitlist_cleanup.get("offersDeleted", 0):
+#                 flash(
+#                     f"{waitlist_cleanup['offersDeleted']} hold offer(s) removed.",
+#                     "info"
+#                 )
+
+#             # Number of active holds released
+#             if waitlist_cleanup.get("holdsReleased", 0):
+#                 flash(
+#                     f"{waitlist_cleanup['holdsReleased']} active hold(s) released.",
+#                     "info"
+#                 )
+
+#         else:
+#             flash(
+#                 data.get(
+#                     "message",
+#                     "Unable to add blackout date."
+#                 ),
+#                 "danger"
+#             )
+
+#     except requests.RequestException:
+#         flash(
+#             "Unable to connect to the MediSlot API.",
+#             "danger"
+#         )
+
+#     except ValueError:
+#         flash(
+#             "The API returned an invalid response.",
+#             "danger"
+#         )
+
+#     return redirect(url_for("blackouts.index"))
+
+
+# @blackouts_bp.route(
+#     "/blackouts/<int:blackout_id>/delete",
+#     methods=["POST"]
+# )
+# @login_required
+# def delete_blackout(blackout_id):
+#     try:
+#         response = APIClient.request(
+#             "DELETE",
+#             f"/doctors/me/blackouts/{blackout_id}"
+#         )
+
+#         data = response.json()
+
+#         if response.status_code == 200 and data.get("success"):
+#             flash(
+#                 data.get(
+#                     "message",
+#                     "Blackout date deleted."
+#                 ),
+#                 "success"
+#             )
+
+#         else:
+#             flash(
+#                 data.get(
+#                     "message",
+#                     "Unable to delete blackout date."
+#                 ),
+#                 "danger"
+#             )
+
+#     except requests.RequestException:
+#         flash(
+#             "Unable to connect to the MediSlot API.",
+#             "danger"
+#         )
+
+#     except ValueError:
+#         flash(
+#             "The API returned an invalid response.",
+#             "danger"
+#         )
+
+#     return redirect(url_for("blackouts.index"))
+
 from functools import wraps
 
 import requests
@@ -30,9 +244,14 @@ def login_required(view):
     return wrapped
 
 
+# =========================================================
+# GET BLACKOUT DATES
+# =========================================================
+
 @blackouts_bp.route("/blackouts", methods=["GET"])
 @login_required
 def index():
+
     blackouts = []
 
     try:
@@ -44,9 +263,11 @@ def index():
         if response.status_code == 200:
             data = response.json()
             blackouts = data.get("blackouts", [])
+
         else:
+            data = response.json()
             flash(
-                "Unable to load blackout dates.",
+                data.get("message", "Unable to load blackout dates."),
                 "danger"
             )
 
@@ -68,9 +289,14 @@ def index():
     )
 
 
+# =========================================================
+# CREATE BLACKOUT
+# =========================================================
+
 @blackouts_bp.route("/blackouts/add", methods=["POST"])
 @login_required
 def add_blackout():
+
     blackout_date = request.form.get(
         "blackoutDate", ""
     ).strip()
@@ -95,11 +321,7 @@ def add_blackout():
 
         if response.status_code == 201 and data.get("success"):
 
-            slots = data.get("slots", {})
-            appointments = data.get("appointments", {})
-            waitlist_cleanup = data.get("waitlistCleanup", {})
-
-            # Blackout success message
+            # Blackout creation successful
             flash(
                 data.get(
                     "message",
@@ -108,38 +330,37 @@ def add_blackout():
                 "success"
             )
 
-            # Number of slots closed
-            if slots.get("closed", 0):
+            # Slots closed
+            slots = data.get("slots", {})
+
+            if slots.get("closed", 0) > 0:
                 flash(
                     f"{slots['closed']} slot(s) closed.",
                     "info"
                 )
 
-            # Number of appointments cancelled
-            if appointments.get("cancelled", 0):
+            # Appointments cancelled
+            appointments = data.get("appointments", {})
+
+            if appointments.get("cancelled", 0) > 0:
                 flash(
                     f"{appointments['cancelled']} appointment(s) cancelled.",
                     "warning"
                 )
 
-            # Number of waitlist patients released
-            if waitlist_cleanup.get("waitlistDeleted", 0):
+            # Refunds recorded in the refund ledger
+            refunds = data.get("refunds", {})
+
+            if refunds.get("recorded", 0) > 0:
                 flash(
-                    f"{waitlist_cleanup['waitlistDeleted']} waitlist patient(s) released from their slot.",
+                    f"{refunds['recorded']} refund record(s) created in the refund ledger.",
                     "info"
                 )
 
-            # Number of hold offers deleted
-            if waitlist_cleanup.get("offersDeleted", 0):
+            # Explain that no money was transferred
+            if refunds.get("moneyTransferred") is False:
                 flash(
-                    f"{waitlist_cleanup['offersDeleted']} hold offer(s) removed.",
-                    "info"
-                )
-
-            # Number of active holds released
-            if waitlist_cleanup.get("holdsReleased", 0):
-                flash(
-                    f"{waitlist_cleanup['holdsReleased']} active hold(s) released.",
+                    "Refund entries were recorded, but no money was transferred.",
                     "info"
                 )
 
@@ -167,12 +388,17 @@ def add_blackout():
     return redirect(url_for("blackouts.index"))
 
 
+# =========================================================
+# DELETE BLACKOUT
+# =========================================================
+
 @blackouts_bp.route(
     "/blackouts/<int:blackout_id>/delete",
     methods=["POST"]
 )
 @login_required
 def delete_blackout(blackout_id):
+
     try:
         response = APIClient.request(
             "DELETE",
@@ -182,12 +408,21 @@ def delete_blackout(blackout_id):
         data = response.json()
 
         if response.status_code == 200 and data.get("success"):
+
             flash(
                 data.get(
                     "message",
-                    "Blackout date deleted."
+                    "Blackout date deleted successfully."
                 ),
                 "success"
+            )
+
+            flash(
+                data.get(
+                    "note",
+                    "Previously closed slots and cancelled appointments are not automatically restored."
+                ),
+                "info"
             )
 
         else:
@@ -212,3 +447,4 @@ def delete_blackout(blackout_id):
         )
 
     return redirect(url_for("blackouts.index"))
+
