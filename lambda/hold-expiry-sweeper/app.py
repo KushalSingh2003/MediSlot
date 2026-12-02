@@ -449,6 +449,8 @@ def lambda_handler(event, context):
     for index, offer in enumerate(expired):
 
         remaining_ms = context.get_remaining_time_in_millis()
+        print(f"Remaining time: {remaining_ms}ms")
+        # this check is to ensure that we don't run out of time and leave offers unprocessed. If the remaining time is less than the minimum required, we stop processing further offers and log a warning.
         if remaining_ms < MIN_REMAINING_MS:
             unprocessed = len(expired) - index
             logger.warning(

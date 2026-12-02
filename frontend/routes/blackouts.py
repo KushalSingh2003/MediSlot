@@ -55,6 +55,7 @@ def index():
             "Unable to connect to the MediSlot API.",
             "danger"
         )
+
     except ValueError:
         flash(
             "The API returned an invalid response.",
@@ -70,45 +71,84 @@ def index():
 @blackouts_bp.route("/blackouts/add", methods=["POST"])
 @login_required
 def add_blackout():
-    blackout_date = request.form.get("blackoutDate", "").strip()
+    blackout_date = request.form.get(
+        "blackoutDate", ""
+    ).strip()
 
     if not blackout_date:
-        flash("Please select a blackout date.", "warning")
+        flash(
+            "Please select a blackout date.",
+            "warning"
+        )
         return redirect(url_for("blackouts.index"))
 
     try:
         response = APIClient.request(
             "POST",
             "/doctors/me/blackouts",
-            json={"blackoutDate": blackout_date}
+            json={
+                "blackoutDate": blackout_date
+            }
         )
 
         data = response.json()
 
         if response.status_code == 201 and data.get("success"):
+
             slots = data.get("slots", {})
             appointments = data.get("appointments", {})
+            waitlist_cleanup = data.get("waitlistCleanup", {})
 
+            # Blackout success message
             flash(
-                data.get("message", "Blackout date added."),
+                data.get(
+                    "message",
+                    "Blackout date added successfully."
+                ),
                 "success"
             )
 
+            # Number of slots closed
             if slots.get("closed", 0):
                 flash(
                     f"{slots['closed']} slot(s) closed.",
                     "info"
                 )
 
+            # Number of appointments cancelled
             if appointments.get("cancelled", 0):
                 flash(
                     f"{appointments['cancelled']} appointment(s) cancelled.",
                     "warning"
                 )
 
+            # Number of waitlist patients released
+            if waitlist_cleanup.get("waitlistDeleted", 0):
+                flash(
+                    f"{waitlist_cleanup['waitlistDeleted']} waitlist patient(s) released from their slot.",
+                    "info"
+                )
+
+            # Number of hold offers deleted
+            if waitlist_cleanup.get("offersDeleted", 0):
+                flash(
+                    f"{waitlist_cleanup['offersDeleted']} hold offer(s) removed.",
+                    "info"
+                )
+
+            # Number of active holds released
+            if waitlist_cleanup.get("holdsReleased", 0):
+                flash(
+                    f"{waitlist_cleanup['holdsReleased']} active hold(s) released.",
+                    "info"
+                )
+
         else:
             flash(
-                data.get("message", "Unable to add blackout date."),
+                data.get(
+                    "message",
+                    "Unable to add blackout date."
+                ),
                 "danger"
             )
 
@@ -117,6 +157,7 @@ def add_blackout():
             "Unable to connect to the MediSlot API.",
             "danger"
         )
+
     except ValueError:
         flash(
             "The API returned an invalid response.",
@@ -142,12 +183,19 @@ def delete_blackout(blackout_id):
 
         if response.status_code == 200 and data.get("success"):
             flash(
-                data.get("message", "Blackout date deleted."),
+                data.get(
+                    "message",
+                    "Blackout date deleted."
+                ),
                 "success"
             )
+
         else:
             flash(
-                data.get("message", "Unable to delete blackout date."),
+                data.get(
+                    "message",
+                    "Unable to delete blackout date."
+                ),
                 "danger"
             )
 
@@ -156,6 +204,7 @@ def delete_blackout(blackout_id):
             "Unable to connect to the MediSlot API.",
             "danger"
         )
+
     except ValueError:
         flash(
             "The API returned an invalid response.",

@@ -184,6 +184,7 @@ def lambda_handler(event, context):
 
 def promote(slot_id, event_id):
     logger.info("Querying waitlist for slot: %s", slot_id)
+    # get all the wailtist patients for that particular slot and then promote the first patient in the list to hold the slot capacity
 
     response = waitlist.query(
         KeyConditionExpression=boto3.dynamodb.conditions.Key(
@@ -236,6 +237,7 @@ def promote(slot_id, event_id):
 
             with connection.cursor() as cur:
                 logger.info("Attempting to reserve slot capacity")
+                # reserving the 
 
                 cur.execute(
                     """
@@ -331,6 +333,7 @@ def promote(slot_id, event_id):
                 logger.exception("DynamoDB offer creation failed")
 
                 try:
+                    # if DynamoDB offer creation fails, we need to restore the waitlist entry back to WAITING and remove the hold from RDS
                     waitlist.update_item(
                         Key={
                             "slot_id": slot_id,

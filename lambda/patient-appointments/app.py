@@ -731,7 +731,7 @@ def add_patient_to_waitlist(connection, patient_id, slot_id):
                         ),
                         "ExpressionAttributeValues": {
                             ":zero": {"N": "0"},
-                            ":one": {"N": "1"},
+                            ":one": {"N": "1"},#  N stands for Numeric
                             ":max": {
                                 "N": str(MAX_ACTIVE_WAITLISTS)
                             }
@@ -1472,6 +1472,7 @@ def dispatch_outbox_event(event):
 
 
 def list_waitlist_offers(connection, patient_id):
+    # helps the patient to see all the offers they have received for waitlist slots
     now = datetime.now(timezone.utc).isoformat()
     result = hold_offers_table.query(
         IndexName="patient-index",
@@ -1561,6 +1562,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         raise ApiError(409, "This offer is no longer available")
     if offer.get("expires_at", "") <= now_iso:
         raise ApiError(410, "This offer has expired")
+    # change the offer status to accepting so that no other process cannot act on it while we are booking the appointment
 
     try:
         hold_offers_table.update_item(
@@ -1617,7 +1619,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         connection.commit()
     except Exception:
         connection.rollback()
-        # Revert claim only if SQL transaction did not consume the hold.
+        # changing the offer status back to accepting so , reveals something failed in mysql transaction
         try:
             hold_offers_table.update_item(
                 Key={"offer_id": offer_id},
