@@ -859,7 +859,7 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
-            - Sid: DoctorSlotCancellationWaitlistAccess
+          - Sid: DoctorSlotCancellationWaitlistAccess
             Effect: Allow
             Action:
               - dynamodb:Query
