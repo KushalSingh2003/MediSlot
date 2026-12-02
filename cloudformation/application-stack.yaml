@@ -636,6 +636,17 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+
+          WAITLIST_COUNTER_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
+
+          PATIENT_SLOT_WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+
+          HOLD_OFFERS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -768,6 +779,17 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
+
+          WAITLIST_COUNTER_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
+
+          PATIENT_SLOT_WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+
+          HOLD_OFFERS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -991,6 +1013,9 @@ Resources:
 
           PATIENT_SLOT_WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+
+          HOLD_OFFERS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
 
       VpcConfig:
         SubnetIds: !Split
@@ -1335,3 +1360,7 @@ Outputs:
     Value: !GetAtt RescheduleWaitlistFunction.Arn
     Export:
       Name: !Sub '${AWS::StackName}-RescheduleWaitlistFunctionArn'
+
+  AuthDependenciesLayerArn:
+    Value: !Ref AuthDependenciesLayer
+    Export: { Name: !Sub '${AWS::StackName}-AuthDependenciesLayerArn' }

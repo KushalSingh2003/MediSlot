@@ -24,6 +24,7 @@ ssm = boto3.client("ssm")
 secretsmanager = boto3.client("secretsmanager")
 events = boto3.client("events")
 dynamodb = boto3.resource("dynamodb")
+dynamodb_client = boto3.client("dynamodb")
 
 ENV = os.environ.get("ENV", "dev")
 SSM_PREFIX = os.environ.get("SSM_PREFIX", f"/medislot/{ENV}")
@@ -508,7 +509,8 @@ def load_new_slot_for_update(cursor, new_slot_id):
             end_time,
             status,
             capacity,
-            booked_count
+            booked_count,
+            held_count
         FROM appointment_slot
         WHERE slot_id = %s
         FOR UPDATE
@@ -528,7 +530,7 @@ def validate_new_slot(old_appointment, new_slot):
     if new_slot["status"] != "AVAILABLE":
         raise ConflictError("Requested slot is not available")
 
-    if int(new_slot["booked_count"]) >= int(new_slot["capacity"]):
+    if int(new_slot["booked_count"]) + int(new_slot.get("held_count", 0)) >= int(new_slot["capacity"]):
         raise ConflictError("Requested slot has no remaining capacity")
 
     if new_slot["slot_date"] < datetime.now().date():
@@ -553,7 +555,7 @@ def claim_new_slot(connection, new_slot_id, request_id):
             slot = load_new_slot_for_update(cursor, new_slot_id)
             if slot["status"] != "AVAILABLE":
                 raise ConflictError("Requested slot is not available")
-            if int(slot["booked_count"]) >= int(slot["capacity"]):
+            if int(slot["booked_count"]) + int(slot.get("held_count", 0)) >= int(slot["capacity"]):
                 raise ConflictError("Requested slot has no remaining capacity")
 
             cursor.execute(
@@ -561,13 +563,13 @@ def claim_new_slot(connection, new_slot_id, request_id):
                 UPDATE appointment_slot
                 SET booked_count = booked_count + 1,
                     status = CASE
-                        WHEN booked_count + 1 >= capacity THEN 'FULL'
+                        WHEN booked_count + held_count + 1 >= capacity THEN 'FULL'
                         ELSE 'AVAILABLE'
                     END,
                     version = version + 1
                 WHERE slot_id = %s
                   AND status = 'AVAILABLE'
-                  AND booked_count < capacity
+                  AND booked_count + held_count < capacity
                 """,
                 (new_slot_id,),
             )
@@ -627,7 +629,7 @@ def finalize_reschedule(connection, appointment_id, patient_id,
                 UPDATE appointment_slot
                 SET booked_count = booked_count - 1,
                     status = CASE
-                        WHEN booked_count - 1 < capacity THEN 'AVAILABLE'
+                        WHEN booked_count - 1 + held_count < capacity THEN 'AVAILABLE'
                         ELSE 'FULL'
                     END,
                     version = version + 1
@@ -687,6 +689,25 @@ def finalize_reschedule(connection, appointment_id, patient_id,
                 ),
             )
 
+            # The old slot has one newly freed seat. Persist the event in the
+            # same RDS transaction as the reschedule so the outbox dispatcher
+            # can retry publication after transient EventBridge failures.
+            seat_freed_event_id = str(uuid.uuid4())
+            event_detail["seat_freed_event_id"] = seat_freed_event_id
+            seat_freed_detail = {
+                "event_id": seat_freed_event_id,
+                "eventId": seat_freed_event_id,
+                "slot_id": int(expected_old_slot_id),
+                "slotId": str(expected_old_slot_id),
+                "appointment_id": appointment_id,
+                "reason": "APPOINTMENT_RESCHEDULED",
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
+            }
+            cursor.execute(
+                "INSERT INTO event_outbox (event_id, source, detail_type, detail_json) VALUES (%s, %s, %s, %s)",
+                (seat_freed_event_id, "medislot.appointments", "SlotSeatFreed", json.dumps(seat_freed_detail)),
+            )
+
         connection.commit()
         logger.info(
             "RESCHEDULE_DB_COMMIT_SUCCESS request_id=%s appointment_id=%s "
@@ -736,7 +757,7 @@ def compensate_new_slot(connection, new_slot_id, execution_id, request_id):
                 UPDATE appointment_slot
                 SET booked_count = booked_count - 1,
                     status = CASE
-                        WHEN booked_count - 1 < capacity THEN 'AVAILABLE'
+                        WHEN booked_count - 1 + held_count < capacity THEN 'AVAILABLE'
                         ELSE 'FULL'
                     END,
                     version = version + 1
@@ -799,14 +820,20 @@ def publish_outbox_event(connection, event_detail, request_id):
 
     event_id = event_detail["event_id"]
     try:
-        result = events.put_events(
-            Entries=[{
-                "EventBusName": EVENT_BUS_NAME,
-                "Source": "medislot.appointments",
-                "DetailType": "AppointmentRescheduled",
-                "Detail": json.dumps(event_detail),
-            }]
-        )
+        entries = [{
+            "EventBusName": EVENT_BUS_NAME,
+            "Source": "medislot.appointments",
+            "DetailType": "AppointmentRescheduled",
+            "Detail": json.dumps(event_detail),
+        }]
+        seat_event_id = event_detail.get("seat_freed_event_id")
+        if seat_event_id:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT detail_json FROM event_outbox WHERE event_id = %s", (seat_event_id,))
+                seat_row = cursor.fetchone()
+            if seat_row:
+                entries.append({"EventBusName": EVENT_BUS_NAME, "Source": "medislot.appointments", "DetailType": "SlotSeatFreed", "Detail": seat_row["detail_json"]})
+        result = events.put_events(Entries=entries)
 
         failed_count = result.get("FailedEntryCount", 0)
         if failed_count:
@@ -821,10 +848,10 @@ def publish_outbox_event(connection, event_detail, request_id):
                 """
                 UPDATE event_outbox
                 SET published_at = CURRENT_TIMESTAMP
-                WHERE event_id = %s
+                WHERE event_id IN (%s, %s)
                   AND published_at IS NULL
                 """,
-                (event_id,),
+                (event_id, event_detail.get("seat_freed_event_id", event_id)),
             )
         connection.commit()
 
@@ -1159,7 +1186,7 @@ def handle_delete_waitlist(event, patient_id, request_id):
     patient_slot_key = f"{patient_id}#{slot_id}"
 
     try:
-        dynamodb.meta.client.transact_write_items(
+        dynamodb_client.transact_write_items(
             TransactItems=[
                 {
                     "Delete": {
@@ -1190,11 +1217,13 @@ def handle_delete_waitlist(event, patient_id, request_id):
                             }
                         },
                         "ConditionExpression": (
-                            "waitlist_id = :waitlist_id"
+                            "attribute_not_exists(patient_slot_key) "
+                            "OR waitlist_id = :waitlist_id"
                         ),
                         "ExpressionAttributeValues": {
                             ":waitlist_id": {"S": str(waitlist_id)}
                         }
+                        
                     }
                 },
                 {

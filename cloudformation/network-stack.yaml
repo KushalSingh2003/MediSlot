@@ -25,6 +25,44 @@ Conditions:
   UseInterfaceEndpoints: !Equals [ !Ref CreateInterfaceEndpoints, 'true' ]
 
 Resources:
+  # Waitlist infrastructure owned by the network stack: queue/DLQ and the
+  # existing SlotSeatFreed EventBridge rule target. The consumer Lambda lives
+  # in waitlist-events-stack.yaml and imports these resources.
+  WaitlistPromotionDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  WaitlistPromotionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue'
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt WaitlistPromotionDLQ.Arn
+        maxReceiveCount: 5
+
+  WaitlistPromotionQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref WaitlistPromotionQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt WaitlistPromotionQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
+
   # ---------- VPC ----------
   MediSlotVpc:
     Type: AWS::EC2::VPC
@@ -271,6 +309,19 @@ Resources:
       SecurityGroupIds:
         - !Ref EndpointSg
       PrivateDnsEnabled: true
+  SesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: UseInterfaceEndpoints
+    Properties:
+      VpcId: !Ref MediSlotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.email'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      SecurityGroupIds:
+        - !Ref EndpointSg
+      PrivateDnsEnabled: true
   RefundPolicyParameter:
     Type: AWS::SSM::Parameter
     Properties:
@@ -334,6 +385,8 @@ Resources:
             slotId: $.detail.slotId
             appointmentId: $.detail.appointmentId
           InputTemplate: '"A seat is available again for slot <slotId> after appointment <appointmentId> was cancelled."'
+      - Id: WaitlistPromotionQueueTarget
+        Arn: !GetAtt WaitlistPromotionQueue.Arn
 
   AppointmentCancelledRule:
     Type: AWS::Events::Rule
@@ -381,6 +434,16 @@ Resources:
             ArnEquals:
               aws:SourceArn: !GetAtt AppointmentCancelledRule.Arn
 
+        - Sid: AllowSlotSeatFreedRuleToPublish
+          Effect: Allow
+          Principal:
+            Service: events.amazonaws.com
+          Action: sns:Publish
+          Resource: !Ref AppointmentEventsTopic
+          Condition:
+            ArnEquals:
+              aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
+
 Outputs:
   VpcId:
     Value: !Ref MediSlotVpc
@@ -410,3 +473,21 @@ Outputs:
     Value: !GetAtt MediSlotAppointmentEventBus.Arn
     Export:
       Name: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+
+  WaitlistPromotionQueueArn:
+    Description: ARN of the waitlist promotion queue
+    Value: !GetAtt WaitlistPromotionQueue.Arn
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+
+  WaitlistPromotionQueueUrl:
+    Description: URL of the waitlist promotion queue
+    Value: !Ref WaitlistPromotionQueue
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueUrl'
+
+  WaitlistPromotionDLQArn:
+    Description: ARN of the waitlist promotion dead-letter queue
+    Value: !GetAtt WaitlistPromotionDLQ.Arn
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-WaitlistPromotionDLQArn'

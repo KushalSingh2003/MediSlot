@@ -857,7 +857,7 @@
         </div>
     {% endif %}
 
-    <div class="slot-row" style="--i: {{ loop.index0 }}">
+    <div class="slot-row" data-slot-id="{{ sid }}" style="--i: {{ loop.index0 }}">
         <div class="slot-time">{{ hm(st) }} – {{ hm(et) }}</div>
 
         <div class="slot-type">
@@ -871,7 +871,26 @@
             {{ seats }} seat{{ '' if seats == 1 else 's' }} left
         </div>
 
-        {% if status == 'FULLY_BOOKED' %}
+        {% set offer_match = namespace(item=none) %}
+        {% for offer in waitlist_offers|default([]) %}
+            {% if offer.slot_id|string == sid|string %}
+                {% set offer_match.item = offer %}
+            {% endif %}
+        {% endfor %}
+        {% if offer_match.item %}
+            <div class="waitlist-offer-inline">
+                <strong>🎉 A seat is available for you!</strong>
+                <div>Reserved for <span class="offer-countdown" data-expires="{{ offer_match.item.expires_at }}">15:00</span></div>
+                <div class="waitlist-offer-actions">
+                    <form method="POST" action="{{ url_for('patient.accept_waitlist_offer', offer_id=offer_match.item.offer_id) }}">
+                        <button class="btn-book" type="submit">Accept &amp; Book</button>
+                    </form>
+                    <form method="POST" action="{{ url_for('patient.decline_waitlist_offer', offer_id=offer_match.item.offer_id) }}">
+                        <button class="btn-book btn-waitlist" type="submit">Decline</button>
+                    </form>
+                </div>
+            </div>
+        {% elif status == 'FULLY_BOOKED' %}
     <a class="btn-book btn-waitlist"
        href="{{ url_for('patient.book_appointment', slot_id=sid) }}">
         Join Waitlist
@@ -897,3 +916,54 @@
     {% endif %}
 </div>
 {% endblock %}
+
+<script>
+(function () {
+  function updateOfferTimers() {
+    document.querySelectorAll(".offer-countdown").forEach(function (node) {
+      var expiry = Date.parse(node.dataset.expires);
+      var remaining = Math.max(0, Math.floor((expiry - Date.now()) / 1000));
+      var mins = Math.floor(remaining / 60);
+      var secs = remaining % 60;
+      node.textContent = String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      if (remaining <= 0) {
+        node.textContent = "Expired";
+        var card = node.closest(".waitlist-offer-inline");
+        if (card) {
+          card.querySelectorAll("button").forEach(function (button) { button.disabled = true; });
+          if (!card.dataset.refreshing) {
+            card.dataset.refreshing = "1";
+            setTimeout(function () { window.location.reload(); }, 1200);
+          }
+        }
+      }
+    });
+  }
+  updateOfferTimers();
+  window.setInterval(updateOfferTimers, 1000);
+  // Refresh when a new offer arrives while the patient already has this page open.
+  window.setInterval(function () {
+    fetch("{{ url_for('patient.waitlist_offers_data') }}", {credentials: "same-origin"})
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.offers)) return;
+        var rows = document.querySelectorAll(".slot-row[data-slot-id]");
+        var shouldRefresh = data.offers.some(function (offer) {
+          return Array.from(rows).some(function (row) {
+            return row.dataset.slotId === String(offer.slot_id) &&
+              !row.querySelector(".waitlist-offer-inline");
+          });
+        });
+        if (shouldRefresh) window.location.reload();
+      }).catch(function () {});
+  }, 12000);
+})();
+</script>
+<style>
+.waitlist-offer-inline{padding:12px;margin-top:8px;border:1px solid #2f6bff;border-radius:12px;background:#eef3ff;min-width:220px}
+.waitlist-offer-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.waitlist-offer-actions form{margin:0}
+.waitlist-offer-inline button{border:0;border-radius:8px;padding:8px 12px;background:#2f6bff;color:#fff}
+.waitlist-offer-inline .btn-waitlist{background:#6c757d}
+.waitlist-offer-inline button:disabled{opacity:.5}
+</style>

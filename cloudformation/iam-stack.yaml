@@ -677,6 +677,47 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+          
+          - Sid: ReadWaitlistEntries
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+
+          - Sid: ManageWaitlistEntries
+            Effect: Allow
+            Action:
+              - dynamodb:DeleteItem
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+
+          - Sid: ManageWaitlistCounters
+            Effect: Allow
+            Action:
+              - dynamodb:UpdateItem
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+          - Sid: ManagePatientSlotWaitlist
+            Effect: Allow
+            Action:
+              - dynamodb:DeleteItem
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+
+          - Sid: ManageHoldOffers
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+              - !Sub
+                - '${TableArn}/index/*'
+                - TableArn:
+                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+
 
   DoctorScheduleRole:
     Type: AWS::IAM::Role
@@ -818,6 +859,30 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+          - Sid: DoctorSlotCancellationWaitlistAccess
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:GetItem
+              - dynamodb:DeleteItem
+              - dynamodb:UpdateItem
+              - dynamodb:TransactWriteItems
+            Resource:
+              # Waitlist entries
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
+
+              # Patient waitlist counters
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
+
+              # Patient-slot uniqueness records
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+
+              # Hold offers and the slot-index GSI
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+              - !Sub
+                - '${TableArn}/index/*'
+                - TableArn:
+                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
 
   AppointmentOutcomeRole:
     Type: AWS::IAM::Role
@@ -1105,6 +1170,20 @@ Resources:
                   - dynamodb:UpdateItem
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
+
+              # Manage in-app waitlist offers (patient-scoped read and conditional actions)
+              - Sid: ManagePatientWaitlistOffers
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+                  - Fn::Sub:
+                      - '${HoldOffersTableArn}/index/*'
+                      - HoldOffersTableArn:
+                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
 
               # 8. Manage patient waitlist
               - Sid: ManagePatientWaitlist

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Waitlist Offer - MediSlot</title>
+
+    <style>
+        :root {
+            --charcoal: #22262d;
+            --charcoal-soft: #2f343d;
+            --beige: #efe7d8;
+            --beige-light: #f8f4ec;
+            --beige-border: #ddd2bd;
+            --blue: #2f6fdb;
+            --blue-dark: #2459b8;
+            --text: #22262d;
+            --muted: #6b6558;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: "Segoe UI", Arial, sans-serif;
+            background-color: var(--beige);
+            background-image:
+                radial-gradient(circle at 15% 10%, rgba(47, 111, 219, 0.10), transparent 40%),
+                radial-gradient(circle at 85% 90%, rgba(34, 38, 45, 0.08), transparent 45%);
+            color: var(--text);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 460px;
+            background: var(--beige-light);
+            border: 1px solid var(--beige-border);
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 18px 40px rgba(34, 38, 45, 0.18);
+            text-align: center;
+        }
+
+        .header {
+            background: var(--charcoal);
+            padding: 22px 20px;
+        }
+
+        .logo {
+            font-size: 26px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: var(--beige-light);
+        }
+
+        .logo span {
+            color: #6ea3ff;
+        }
+
+        .content {
+            padding: 34px 32px 28px;
+        }
+
+        .icon {
+            width: 58px;
+            height: 58px;
+            margin: 0 auto 18px;
+            border-radius: 50%;
+            background: var(--charcoal);
+            color: var(--beige-light);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 26px;
+            box-shadow: 0 0 0 6px rgba(47, 111, 219, 0.15);
+        }
+
+        h1 {
+            color: var(--charcoal);
+            font-size: 24px;
+            margin-bottom: 14px;
+        }
+
+        .message {
+            background: #fff;
+            border: 1px solid var(--beige-border);
+            border-left: 4px solid var(--blue);
+            border-radius: 8px;
+            padding: 14px 16px;
+            color: var(--charcoal);
+            font-size: 15px;
+            line-height: 1.6;
+            text-align: left;
+            margin-bottom: 18px;
+        }
+
+        p {
+            color: var(--muted);
+            font-size: 14px;
+            line-height: 1.6;
+            margin-bottom: 15px;
+        }
+
+        .status {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            color: var(--charcoal-soft);
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 6px;
+        }
+
+        .spinner {
+            width: 18px;
+            height: 18px;
+            border: 3px solid var(--beige-border);
+            border-top-color: var(--blue);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .submit-button {
+            width: 100%;
+            padding: 14px;
+            background-color: var(--charcoal);
+            color: var(--beige-light);
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            margin-top: 6px;
+            transition: background-color 0.2s, transform 0.1s;
+        }
+
+        .submit-button:hover {
+            background-color: var(--blue);
+        }
+
+        .submit-button:active {
+            transform: scale(0.98);
+        }
+
+        .footer {
+            border-top: 1px solid var(--beige-border);
+            padding: 16px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+
+        <div class="header">
+            <div class="logo">Medi<span>Slot</span></div>
+        </div>
+
+        <div class="content">
+
+            <div class="icon">&#9201;</div>
+
+            <h1>Waitlist Offer</h1>
+
+            <div class="message">{{ message }}</div>
+
+            <div class="status">
+                <div class="spinner"></div>
+                <span>Your response is being processed...</span>
+            </div>
+
+            <p>
+                If it does not happen automatically, click the button below.
+            </p>
+
+            <form
+                id="waitlist-offer-action"
+                method="POST"
+                action="{{ action_url }}"
+            >
+                <!-- Include this only if Flask-WTF CSRF protection is enabled -->
+                {% if csrf_token is defined %}
+                    <input
+                        type="hidden"
+                        name="csrf_token"
+                        value="{{ csrf_token() }}"
+                    >
+                {% endif %}
+
+                <button type="submit" class="submit-button">
+                    {{ button_label }}
+                </button>
+            </form>
+
+        </div>
+
+        <div class="footer">
+            &copy; MediSlot. All rights reserved.
+        </div>
+
+    </div>
+
+    <script>
+        window.addEventListener("DOMContentLoaded", function () {
+            document
+                .getElementById("waitlist-offer-action")
+                .submit();
+        });
+    </script>
+
+</body>
+</html>
