@@ -679,6 +679,12 @@ def create_blackout(doctor_id, blackout_date, request_id):
             booked_appointments = []
             refund_results = []
             closed_slot_count = 0
+            waitlist_cleanup = {
+                "waitlistDeleted": 0,
+                "activeCountersDecremented": 0,
+                "offersDeleted": 0,
+                "holdsReleased": 0
+            }
 
             # -------------------------------------------------
             # STEP 3: LOCK AND IDENTIFY BOOKED APPOINTMENTS
@@ -844,6 +850,33 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 )
 
                 closed_slot_count = cursor.rowcount
+                # -------------------------------------------------
+# STEP 5A: CLEAN UP WAITLISTS FOR ALL CLOSED SLOTS
+# -------------------------------------------------
+
+                for slot_id in slot_ids:
+
+                    cleanup_result = delete_slot_waitlist_entries(
+                        slot_id,
+                        cursor,
+                        request_id
+                    )
+
+                    waitlist_cleanup["waitlistDeleted"] += (
+                        cleanup_result["waitlistDeleted"]
+                    )
+
+                    waitlist_cleanup["activeCountersDecremented"] += (
+                        cleanup_result["activeCountersDecremented"]
+                    )
+
+                    waitlist_cleanup["offersDeleted"] += (
+                        cleanup_result["offersDeleted"]
+                    )
+
+                    waitlist_cleanup["holdsReleased"] += (
+                        cleanup_result["holdsReleased"]
+                    )
 
                 logger.info(
                     "Slot closure completed. "
@@ -913,7 +946,8 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 "recorded": len(refund_results),
                 "moneyTransferred": False,
                 "details": refund_results
-            }
+            },
+            "waitlistCleanup": waitlist_cleanup
         })
 
     except Exception:

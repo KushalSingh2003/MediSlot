@@ -363,6 +363,58 @@ def add_blackout():
                     "Refund entries were recorded, but no money was transferred.",
                     "info"
                 )
+            # Waitlist cleanup information
+            waitlist_cleanup = data.get("waitlistCleanup", {})
+
+            # Waitlist entries deleted
+            waitlist_deleted = waitlist_cleanup.get("waitlistDeleted", 0)
+
+            if waitlist_deleted > 0:
+                flash(
+                    f"{waitlist_deleted} waitlist entr(y/ies) removed from affected slots.",
+                    "info"
+                )
+
+            # Patient counters updated
+            counters_decremented = waitlist_cleanup.get(
+                "activeCountersDecremented", 0
+            )
+
+            if counters_decremented > 0:
+                flash(
+                    f"{counters_decremented} patient waitlist counter(s) updated.",
+                    "info"
+                )
+
+            # Hold offers deleted
+            offers_deleted = waitlist_cleanup.get("offersDeleted", 0)
+
+            if offers_deleted > 0:
+                flash(
+                    f"{offers_deleted} active hold offer(s) removed.",
+                    "info"
+                )
+
+            # Active holds released
+            holds_released = waitlist_cleanup.get("holdsReleased", 0)
+
+            if holds_released > 0:
+                flash(
+                    f"{holds_released} active slot hold(s) released.",
+                    "info"
+                )
+
+            # Cleanup completion message
+            if waitlist_cleanup:
+                flash(
+                    "Waitlist cleanup completed successfully.",
+                    "success"
+                )
+            else:
+                flash(
+                    "No waitlist cleanup information was returned by the API.",
+                    "warning"
+                )
 
         else:
             flash(
