@@ -21,18 +21,24 @@ PREFIX = os.environ.get("SSM_PREFIX", "/medislot/dev").rstrip("/") + "/db"
 ddb = boto3.resource("dynamodb")
 events = boto3.client("events")
 
-offers = ddb.Table(os.environ["HOLD_OFFERS_TABLE_NAME"])
 waitlist = ddb.Table(os.environ["WAITLIST_TABLE_NAME"])
 BUS = os.environ["EVENT_BUS_NAME"]
-
-counters = ddb.Table(os.environ["WAITLIST_COUNTER_TABLE_NAME"])
-patient_slots = ddb.Table(os.environ["PATIENT_SLOT_WAITLIST_TABLE_NAME"])
 
 # Stop picking up new offers when less than this much Lambda time is left.
 # Anything not processed stays ACTIVE/EXPIRING and is picked up on the next run.
 MIN_REMAINING_MS = 30_000
 
-REQUIRED_OFFER_FIELDS = ("offer_id", "slot_id", "joined_key", "patient_id", "waitlist_id")
+REQUIRED_OFFER_FIELDS = (
+    "PK",
+    "SK",
+    "offer_id",
+    "slot_id",
+    "patient_id",
+    "doctor_id",
+    "status",
+    "offer_status",
+    "expires_at",
+)
 
 
 @lru_cache(maxsize=1)
@@ -89,14 +95,14 @@ def query_expired(offer_status, now):
     logger.info("Querying expired offers. Status=%s Now=%s", offer_status, now)
 
     key_condition = (
-        Key("status").eq(offer_status)
+        Key("offer_status").eq(offer_status)
         & Key("expires_at").lte(now)
     )
 
     found = []
 
-    response = offers.query(
-        IndexName="status-expiry-index",
+    response = waitlist.query(
+        IndexName="offer-expiry-index",
         KeyConditionExpression=key_condition
     )
     items = response.get("Items", [])
@@ -113,8 +119,8 @@ def query_expired(offer_status, now):
         page += 1
         logger.info("Fetching page %d of expired offers. Status=%s", page, offer_status)
 
-        response = offers.query(
-            IndexName="status-expiry-index",
+        response = waitlist.query(
+            IndexName="offer-expiry-index",
             KeyConditionExpression=key_condition,
             ExclusiveStartKey=response["LastEvaluatedKey"]
         )
@@ -133,34 +139,33 @@ def query_expired(offer_status, now):
 
 def ensure_full_offer(offer):
     """
-    The GSI may not project every attribute. If any required field is missing,
-    load the full item from the base table instead of crashing with KeyError.
+    Load the current waitlist entry strongly consistently because the expiry
+    index is eventually consistent and may return an already-transitioned item.
     """
-    missing = [f for f in REQUIRED_OFFER_FIELDS if f not in offer]
+    missing_key = [field for field in ("PK", "SK") if field not in offer]
+    if missing_key:
+        raise RuntimeError(
+            f"Offer index item is missing key fields {missing_key}"
+        )
 
-    if not missing:
-        return offer
-
-    offer_id = offer.get("offer_id")
-
-    logger.warning(
-        "Offer from index is missing fields %s. Loading full item. OfferId=%s",
-        missing,
-        offer_id
-    )
-
-    full = offers.get_item(
-        Key={"offer_id": offer_id},
+    full = waitlist.get_item(
+        Key={"PK": offer["PK"], "SK": offer["SK"]},
         ConsistentRead=True
     ).get("Item")
 
     if not full:
-        raise RuntimeError(f"Offer {offer_id} not found in base table")
+        logger.info("Offer entry was already removed from the waitlist")
+        return None
+
+    if full.get("offer_id") != offer.get("offer_id"):
+        logger.info("Offer entry changed after expiry-index query")
+        return None
 
     still_missing = [f for f in REQUIRED_OFFER_FIELDS if f not in full]
     if still_missing:
         raise RuntimeError(
-            f"Offer {offer_id} is missing required fields {still_missing}"
+            f"Offer {full.get('offer_id')} is missing required fields "
+            f"{still_missing}"
         )
 
     return full
@@ -170,47 +175,64 @@ def process_offer(offer, now):
     """Expire a single offer. Raises on failure; the caller isolates it."""
 
     offer = ensure_full_offer(offer)
+    if not offer:
+        return False
 
-    offer_id = offer["offer_id"]
+    offer_id = str(offer["offer_id"])
     slot_id = offer["slot_id"]
     tag = f"[offer={offer_id}]"
 
     logger.info(
-        "%s Processing expired offer. SlotId=%s Status=%s",
+        "%s Processing expired offer. SlotId=%s OfferStatus=%s",
         tag,
         slot_id,
-        offer.get("status")
+        offer.get("offer_status")
     )
 
-    # Claim ACTIVE offer for expiry processing
-    if offer.get("status") == "ACTIVE":
+    # Claim the embedded offer so patient actions cannot start after expiry
+    # processing has begun. EXPIRING entries are retried after partial failures.
+    if offer.get("offer_status") == "ACTIVE":
 
-        logger.info("%s Changing status ACTIVE -> EXPIRING", tag)
+        logger.info("%s Changing offer_status ACTIVE -> EXPIRING", tag)
 
         try:
-            offers.update_item(
-                Key={"offer_id": offer_id},
-                UpdateExpression="SET #s=:expiring",
-                ConditionExpression="#s=:active AND expires_at<=:now",
-                ExpressionAttributeNames={"#s": "status"},
+            waitlist.update_item(
+                Key={"PK": offer["PK"], "SK": offer["SK"]},
+                UpdateExpression="SET #offer_status=:expiring",
+                ConditionExpression=(
+                    "#offer_status=:active AND expires_at<=:now "
+                    "AND #status=:offered AND offer_id=:offer_id"
+                ),
+                ExpressionAttributeNames={
+                    "#offer_status": "offer_status",
+                    "#status": "status",
+                },
                 ExpressionAttributeValues={
                     ":expiring": "EXPIRING",
                     ":active": "ACTIVE",
-                    ":now": now
-                }
+                    ":now": now,
+                    ":offered": "OFFERED",
+                    ":offer_id": offer_id,
+                },
             )
 
-            logger.info("%s Marked EXPIRING", tag)
+            logger.info("%s Marked offer EXPIRING", tag)
 
-        except offers.meta.client.exceptions.ConditionalCheckFailedException:
+        except waitlist.meta.client.exceptions.ConditionalCheckFailedException:
             logger.info(
                 "%s Already changed by another invocation. Skipping",
                 tag
             )
             return False
 
-    else:
+    elif offer.get("offer_status") == "EXPIRING":
         logger.info("%s Already EXPIRING (retry of earlier attempt). Resuming", tag)
+    else:
+        logger.info(
+            "%s Offer is no longer active or expiring. Skipping",
+            tag
+        )
+        return False
 
     # Release RDS hold
     logger.info("%s Opening RDS connection to release hold", tag)
@@ -289,86 +311,8 @@ def process_offer(offer, now):
         connection.close()
         logger.info("%s RDS connection closed", tag)
 
-    # Update waitlist entry
-    logger.info("%s Updating waitlist entry to OFFER_EXPIRED", tag)
-
-    try:
-        waitlist.update_item(
-            Key={
-                "slot_id": offer["slot_id"],
-                "joined_key": offer["joined_key"]
-            },
-            UpdateExpression="SET #s=:expired, expired_at=:now",
-            ConditionExpression="#s=:offered",
-            ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues={
-                ":expired": "OFFER_EXPIRED",
-                ":offered": "OFFERED",
-                ":now": now
-            }
-        )
-
-        logger.info("%s Waitlist entry marked OFFER_EXPIRED", tag)
-
-    except waitlist.meta.client.exceptions.ConditionalCheckFailedException:
-        logger.warning("%s Waitlist entry already transitioned", tag)
-
-    # Update patient counter and uniqueness index
-    logger.info(
-        "%s Starting DynamoDB counter/uniqueness cleanup. PatientId=%s SlotId=%s",
-        tag,
-        offer["patient_id"],
-        slot_id
-    )
-
-    try:
-        ddb.meta.client.transact_write_items(
-            TransactItems=[
-                {
-                    "Update": {
-                        "TableName": counters.table_name,
-                        "Key": {
-                            "patient_id": {
-                                "S": str(offer["patient_id"])
-                            }
-                        },
-                        "UpdateExpression": "SET active_count=active_count-:one",
-                        "ConditionExpression": "active_count >= :one",
-                        "ExpressionAttributeValues": {
-                            ":one": {"N": "1"}
-                        }
-                    }
-                },
-                {
-                    "Delete": {
-                        "TableName": patient_slots.table_name,
-                        "Key": {
-                            "patient_slot_key": {
-                                "S": str(offer["patient_id"]) + "#" + str(slot_id)
-                            }
-                        },
-                        "ConditionExpression": "waitlist_id=:wid",
-                        "ExpressionAttributeValues": {
-                            ":wid": {"S": str(offer["waitlist_id"])}
-                        }
-                    }
-                }
-            ]
-        )
-
-        logger.info("%s Counter/uniqueness cleanup successful", tag)
-
-    except ddb.meta.client.exceptions.TransactionCanceledException:
-        logger.warning(
-            "%s Counter/uniqueness cleanup already applied or needs reconciliation",
-            tag
-        )
-
-    except Exception:
-        logger.exception("%s Counter/uniqueness cleanup failed", tag)
-        raise
-
-    # Publish SlotSeatFreed event
+    # Publish before deleting the entry. If cleanup fails, the EXPIRING item
+    # remains retryable and the deterministic eventId lets promotion dedupe it.
     logger.info("%s Publishing SlotSeatFreed event", tag)
 
     publish_result = events.put_events(
@@ -401,22 +345,93 @@ def process_offer(offer, now):
 
     logger.info("%s SlotSeatFreed event published", tag)
 
-    # Mark offer expired
-    logger.info("%s Updating final status to EXPIRED", tag)
-
-    offers.update_item(
-        Key={"offer_id": offer_id},
-        UpdateExpression="SET #s=:expired, expired_at=:now",
-        ConditionExpression="#s=:expiring",
-        ExpressionAttributeNames={"#s": "status"},
-        ExpressionAttributeValues={
-            ":expired": "EXPIRED",
-            ":expiring": "EXPIRING",
-            ":now": now
-        }
+    # Delete the terminal waitlist entry and decrement its patient counters
+    # atomically. Terminal entries are not retained as history.
+    logger.info(
+        "%s Deleting waitlist entry and decrementing counters. PatientId=%s",
+        tag,
+        offer["patient_id"],
     )
 
-    logger.info("%s Marked EXPIRED", tag)
+    try:
+        ddb.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": waitlist.table_name,
+                        "Key": {
+                            "PK": {"S": str(offer["PK"])},
+                            "SK": {"S": str(offer["SK"])},
+                        },
+                        "ConditionExpression": (
+                            "#status=:offered "
+                            "AND #offer_status=:expiring "
+                            "AND offer_id=:offer_id"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#status": "status",
+                            "#offer_status": "offer_status",
+                        },
+                        "ExpressionAttributeValues": {
+                            ":offered": {"S": "OFFERED"},
+                            ":expiring": {"S": "EXPIRING"},
+                            ":offer_id": {"S": offer_id},
+                        },
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": waitlist.table_name,
+                        "Key": {
+                            "PK": {"S": str(offer["PK"])},
+                            "SK": {"S": "META#WAITLIST_COUNTER"},
+                        },
+                        "UpdateExpression": (
+                            "SET #total=#total-:one, "
+                            "#by_doctor.#doctor=#by_doctor.#doctor-:one"
+                        ),
+                        "ConditionExpression": (
+                            "#total>=:one AND #by_doctor.#doctor>=:one"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#total": "total_active",
+                            "#by_doctor": "active_by_doctor",
+                            "#doctor": str(offer["doctor_id"]),
+                        },
+                        "ExpressionAttributeValues": {
+                            ":one": {"N": "1"},
+                        },
+                    }
+                },
+            ]
+        )
+
+        logger.info("%s Waitlist entry and counters cleaned up", tag)
+
+    except ddb.meta.client.exceptions.TransactionCanceledException as exc:
+        current = waitlist.get_item(
+            Key={"PK": offer["PK"], "SK": offer["SK"]},
+            ConsistentRead=True,
+        ).get("Item")
+
+        if (
+            not current
+            or current.get("offer_id") != offer_id
+            or current.get("offer_status") != "EXPIRING"
+        ):
+            logger.info(
+                "%s Waitlist entry was already transitioned or removed",
+                tag,
+            )
+            return False
+
+        logger.exception(
+            "%s Counter/delete transaction failed; entry remains retryable",
+            tag,
+        )
+        raise RuntimeError(
+            f"Could not clean up expired waitlist offer {offer_id}"
+        ) from exc
 
     return True
 
@@ -428,9 +443,11 @@ def lambda_handler(event, context):
         context.aws_request_id
     )
 
-    # NOTE: expires_at is compared as a string, so it must be stored in exactly
-    # this format (isoformat with +00:00). A "Z" suffix would break the compare.
-    now = datetime.now(timezone.utc).isoformat()
+    now = (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
 
     logger.info("Current UTC time: %s", now)
 

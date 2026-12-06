@@ -68,6 +68,17 @@ Parameters:
     Type: String
     Default: medislot
     Description: JWT token issuer
+    MaxActiveWaitlistsPerPatient:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: Maximum active waitlist entries allowed per patient
+
+  MaxActiveWaitlistsPerDoctor:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    Description: Maximum active waitlist entries a patient can have for one doctor
 
 Conditions:
   IsProd: !Equals [ !Ref Env, prod ]
@@ -112,24 +123,7 @@ Resources:
   # ==========================================================================
   # DYNAMODB (on-demand, point-in-time recovery, TTL on attribute "ttl")
   # ==========================================================================
-  SlotsTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-      - { AttributeName: slot_id, AttributeType: S }
-      - { AttributeName: doctor_id, AttributeType: S }
-      - { AttributeName: slot_start_utc, AttributeType: S }
-      KeySchema:
-      - { AttributeName: slot_id, KeyType: HASH }
-      GlobalSecondaryIndexes:
-      - IndexName: doctor-start-index
-        KeySchema:
-        - { AttributeName: doctor_id, KeyType: HASH }
-        - { AttributeName: slot_start_utc, KeyType: RANGE }
-        Projection: { ProjectionType: ALL }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+
 
   IdempotencyTable:
     Type: AWS::DynamoDB::Table
@@ -141,106 +135,40 @@ Resources:
       - { AttributeName: idem_key, KeyType: HASH }
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
       TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
-
-  WaitlistTable:
+  UnifiedWaitlistTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
-      - { AttributeName: slot_id, AttributeType: S }
-      - { AttributeName: joined_key, AttributeType: S }
-      - { AttributeName: patient_id, AttributeType: S }
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+        - { AttributeName: offer_status, AttributeType: S }
+        - { AttributeName: expires_at, AttributeType: S }
       KeySchema:
-      - { AttributeName: slot_id, KeyType: HASH }
-      - { AttributeName: joined_key, KeyType: RANGE }
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
       GlobalSecondaryIndexes:
-      - IndexName: patient-index
-        KeySchema:
-        - { AttributeName: patient_id, KeyType: HASH }
-        - { AttributeName: slot_id, KeyType: RANGE }
-        Projection: { ProjectionType: ALL }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
-  
-  PatientWaitlistCounterTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - AttributeName: patient_id
-          AttributeType: S
-      KeySchema:
-        - AttributeName: patient_id
-          KeyType: HASH
+        - IndexName: slot-join-index
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection:
+            ProjectionType: ALL
+        - IndexName: offer-expiry-index
+          KeySchema:
+            - { AttributeName: offer_status, KeyType: HASH }
+            - { AttributeName: expires_at, KeyType: RANGE }
+          Projection:
+            ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
-
-  PatientSlotWaitlistTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - AttributeName: patient_slot_key
-          AttributeType: S
-      KeySchema:
-        - AttributeName: patient_slot_key
-          KeyType: HASH
-      PointInTimeRecoverySpecification:
-        PointInTimeRecoveryEnabled: true
-
-
-  HoldOffersTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-      - { AttributeName: offer_id, AttributeType: S }
-      - { AttributeName: patient_id, AttributeType: S }
-      - { AttributeName: slot_id, AttributeType: S }
-      - { AttributeName: status, AttributeType: S }
-      - { AttributeName: expires_at, AttributeType: S }
-      KeySchema:
-      - { AttributeName: offer_id, KeyType: HASH }
-      GlobalSecondaryIndexes:
-      - IndexName: patient-index
-        KeySchema:
-        - { AttributeName: patient_id, KeyType: HASH }
-        - { AttributeName: expires_at, KeyType: RANGE }
-        Projection: { ProjectionType: ALL }
-      - IndexName: slot-index
-        KeySchema:
-        - { AttributeName: slot_id, KeyType: HASH }
-        - { AttributeName: status, KeyType: RANGE }
-        Projection: { ProjectionType: ALL }
-      - IndexName: status-expiry-index
-        KeySchema:
-        - { AttributeName: status, KeyType: HASH }
-        - { AttributeName: expires_at, KeyType: RANGE }
-        Projection: { ProjectionType: ALL }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
-
-  RescheduleClaimsTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-      - { AttributeName: execution_id, AttributeType: S }
-      KeySchema:
-      - { AttributeName: execution_id, KeyType: HASH }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
-
-  DispatchLogTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-      - { AttributeName: dispatch_key, AttributeType: S }
-      KeySchema:
-      - { AttributeName: dispatch_key, KeyType: HASH }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
 
   RefreshTokensTable:
     Type: AWS::DynamoDB::Table
@@ -403,6 +331,21 @@ Resources:
       Name: !Sub '/${ProjectName}/${Env}/auth/access_token_ttl_minutes'
       Type: String
       Value: !Ref AccessTokenTtlMinutes
+  MaxActiveWaitlistsPerPatientParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${ProjectName}/${Env}/waitlist/max-active-per-patient'
+      Type: String
+      Value: !Sub '${MaxActiveWaitlistsPerPatient}'
+      Description: Maximum active waitlists allowed per patient
+
+  MaxActiveWaitlistsPerDoctorParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${ProjectName}/${Env}/waitlist/max-active-per-doctor'
+      Type: String
+      Value: !Sub '${MaxActiveWaitlistsPerDoctor}'
+      Description: Maximum active waitlists per patient for one doctor
 
   RefreshTtlParam:
     Type: AWS::SSM::Parameter
@@ -431,6 +374,12 @@ Resources:
       Name: !Sub '/${ProjectName}/${Env}/auth/jwt_issuer'
       Type: String
       Value: !Ref JwtIssuer
+  MaxBookedAppointmentsPerDoctorParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${ProjectName}/${Env}/appointments/max-booked-per-doctor'
+      Type: String
+      Value: '3'
 
 # ============================================================================
 # OUTPUTS (consumed by the iam, events, application and web stacks)
@@ -445,24 +394,9 @@ Outputs:
   DbPort:
     Value: !GetAtt Database.Endpoint.Port
     Export: { Name: !Sub '${AWS::StackName}-DbPort' }
-  SlotsTableName:
-    Value: !Ref SlotsTable
-    Export: { Name: !Sub '${AWS::StackName}-SlotsTableName' }
   IdempotencyTableName:
     Value: !Ref IdempotencyTable
     Export: { Name: !Sub '${AWS::StackName}-IdempotencyTableName' }
-  WaitlistTableName:
-    Value: !Ref WaitlistTable
-    Export: { Name: !Sub '${AWS::StackName}-WaitlistTableName' }
-  HoldOffersTableName:
-    Value: !Ref HoldOffersTable
-    Export: { Name: !Sub '${AWS::StackName}-HoldOffersTableName' }
-  RescheduleClaimsTableName:
-    Value: !Ref RescheduleClaimsTable
-    Export: { Name: !Sub '${AWS::StackName}-RescheduleClaimsTableName' }
-  DispatchLogTableName:
-    Value: !Ref DispatchLogTable
-    Export: { Name: !Sub '${AWS::StackName}-DispatchLogTableName' }
   RefreshTokensTableName:
     Value: !Ref RefreshTokensTable
     Export: { Name: !Sub '${AWS::StackName}-RefreshTokensTableName' }
@@ -493,39 +427,14 @@ Outputs:
     Value: !GetAtt IdempotencyTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-IdempotencyTableArn'
+
+  WaitlistTableName:
+    Value: !Ref UnifiedWaitlistTable
+    Export:
+      Name: !Sub '${AWS::StackName}-UnifiedWaitlistTableName'
   WaitlistTableArn:
-    Description: ARN of the patient waitlist DynamoDB table
-    Value: !GetAtt WaitlistTable.Arn
+    Description: ARN of the unified waitlist DynamoDB table
+    Value: !GetAtt UnifiedWaitlistTable.Arn
     Export:
-      Name: !Sub '${AWS::StackName}-WaitlistTableArn'
-  HoldOffersTableArn:
-    Description: ARN of waitlist offer holds DynamoDB table
-    Value: !GetAtt HoldOffersTable.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-HoldOffersTableArn'
-  RescheduleClaimsTableArn:
-    Description: ARN of the Reschedule Claims DynamoDB table
-    Value: !GetAtt RescheduleClaimsTable.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-RescheduleClaimsTableArn'
-  
-  PatientWaitlistCounterTableName:
-    Value: !Ref PatientWaitlistCounterTable
-    Export:
-      Name: !Sub '${AWS::StackName}-PatientWaitlistCounterTableName'
-
-  PatientSlotWaitlistTableName:
-    Value: !Ref PatientSlotWaitlistTable
-    Export:
-      Name: !Sub '${AWS::StackName}-PatientSlotWaitlistTableName'
-
-  PatientWaitlistCounterTableArn:
-    Value: !GetAtt PatientWaitlistCounterTable.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-PatientWaitlistCounterTableArn'
-
-  PatientSlotWaitlistTableArn:
-    Value: !GetAtt PatientSlotWaitlistTable.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-PatientSlotWaitlistTableArn'
+      Name: !Sub '${AWS::StackName}-UnifiedWaitlistTableArn'
 

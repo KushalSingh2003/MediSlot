@@ -8,7 +8,7 @@ from decimal import Decimal
 import boto3
 import pymysql
 from pymysql.cursors import DictCursor
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Key
 
 
@@ -22,7 +22,6 @@ logger.setLevel(logging.INFO)
 
 AWS_REGION = os.environ.get("AWS_REGION", "ap-south-1")
 SSM_PREFIX = os.environ.get("SSM_PREFIX", "/medislot/dev")
-dynamodb = boto3.client("dynamodb")
 
 DB_ENDPOINT_PARAM = f"{SSM_PREFIX}/db/endpoint"
 DB_PORT_PARAM = f"{SSM_PREFIX}/db/port"
@@ -35,28 +34,19 @@ secrets_manager = boto3.client(
     "secretsmanager",
     region_name=AWS_REGION
 )
-dynamodb = boto3.resource("dynamodb")
-
+dynamodb = boto3.resource("dynamodb", region_name=AWS_REGION)
 dynamodb_client = boto3.client(
     "dynamodb",
     region_name=AWS_REGION
 )
+sns_client = boto3.client("sns", region_name=AWS_REGION)
 
-waitlist_table = dynamodb.Table(
-    os.environ["WAITLIST_TABLE_NAME"]
-)
+WAITLIST_TABLE_NAME = os.environ["WAITLIST_TABLE_NAME"]
+SNS_TOPIC_ARN = os.environ["SNS_TOPIC_ARN"]
+waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
 
-waitlist_counter_table = dynamodb.Table(
-    os.environ["WAITLIST_COUNTER_TABLE_NAME"]
-)
-
-patient_slot_waitlist_table = dynamodb.Table(
-    os.environ["PATIENT_SLOT_WAITLIST_TABLE_NAME"]
-)
-
-hold_offers_table = dynamodb.Table(
-    os.environ["HOLD_OFFERS_TABLE_NAME"]
-)
+ACTIVE_WAITLIST_STATUSES = {"WAITING", "OFFERED"}
+ACTIVE_OFFER_STATUSES = {"ACTIVE", "ACCEPTING", "EXPIRING"}
 
 
 # =========================================================
@@ -285,7 +275,7 @@ def get_blackouts(doctor_id, request_id):
 # =========================================================
 
 
-def delete_slot_waitlist_entries(slot_id, cursor, request_id):
+def delete_slot_waitlist_entries(slot_id, doctor_id, cursor, request_id):
     """
     Deletes EVERYTHING tied to a slot's waitlist as one all-or-nothing unit.
 
@@ -311,80 +301,46 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
 
     # -------------------------------------------------
     # STEP 1: GET ALL WAITLIST ENTRIES FOR THIS SLOT
-    # (strongly consistent, so no entry is missed)
+    # The unified table's slot GSI is eventually consistent.
     # -------------------------------------------------
 
     waitlist_entries = []
-
     result = waitlist_table.query(
-        KeyConditionExpression=Key("slot_id").eq(slot_id_str),
-        ConsistentRead=True
+        IndexName="slot-join-index",
+        KeyConditionExpression=Key("GSI1PK").eq(f"SLOT#{slot_id_str}")
     )
-
     waitlist_entries.extend(result.get("Items", []))
 
-    while "LastEvaluatedKey" in result:
-
+    while result.get("LastEvaluatedKey"):
         result = waitlist_table.query(
-            KeyConditionExpression=Key("slot_id").eq(slot_id_str),
-            ConsistentRead=True,
-            ExclusiveStartKey=result["LastEvaluatedKey"]
-        )
-
-        waitlist_entries.extend(result.get("Items", []))
-
-    # -------------------------------------------------
-    # STEP 2: GET ALL ACTIVE HOLD OFFERS FOR THIS SLOT
-    # -------------------------------------------------
-
-    active_offers = []
-
-    result = hold_offers_table.query(
-        IndexName="slot-index",
-        KeyConditionExpression=(
-            Key("slot_id").eq(slot_id_str) &
-            Key("status").eq("ACTIVE")
-        )
-    )
-
-    active_offers.extend(result.get("Items", []))
-
-    while "LastEvaluatedKey" in result:
-
-        result = hold_offers_table.query(
-            IndexName="slot-index",
-            KeyConditionExpression=(
-                Key("slot_id").eq(slot_id_str) &
-                Key("status").eq("ACTIVE")
+            IndexName="slot-join-index",
+            KeyConditionExpression=Key("GSI1PK").eq(
+                f"SLOT#{slot_id_str}"
             ),
             ExclusiveStartKey=result["LastEvaluatedKey"]
         )
-
-        active_offers.extend(result.get("Items", []))
+        waitlist_entries.extend(result.get("Items", []))
 
     logger.info(
-        "Found records for slot. slot_id=%s waitlist=%d active_offers=%d",
+        "Found records for slot. slot_id=%s waitlist=%d",
         slot_id_str,
-        len(waitlist_entries),
-        len(active_offers)
+        len(waitlist_entries)
     )
 
     # -------------------------------------------------
-    # STEP 3: PREPARE DYNAMODB TRANSACTION
+    # STEP 2: PREPARE DYNAMODB TRANSACTION
     # -------------------------------------------------
 
     transact_items = []
-
+    active_entries_by_patient = {}
     active_count_decremented = 0
+    active_offers_deleted = 0
 
     for entry in waitlist_entries:
 
         patient_id = str(entry["patient_id"])
-        joined_key = str(entry["joined_key"])
         raw_status = entry.get("status")
         status = str(raw_status or "").upper()
-
-        patient_slot_key = f"{patient_id}#{slot_id_str}"
 
         # Delete waitlist entry, only if it is still in the state we read.
         # If the status changed meanwhile, the whole transaction is cancelled
@@ -393,8 +349,8 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
             "Delete": {
                 "TableName": waitlist_table.name,
                 "Key": {
-                    "slot_id": {"S": slot_id_str},
-                    "joined_key": {"S": joined_key}
+                    "PK": {"S": str(entry["PK"])},
+                    "SK": {"S": str(entry["SK"])}
                 }
             }
         }
@@ -417,52 +373,51 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
 
         transact_items.append(waitlist_delete)
 
-        # Delete patient-slot uniqueness record
-        transact_items.append({
-            "Delete": {
-                "TableName": patient_slot_waitlist_table.name,
-                "Key": {
-                    "patient_slot_key": {"S": patient_slot_key}
-                }
-            }
-        })
-
         # Decrement counter only for active entries
-        if status in ("WAITING", "OFFERED"):
+        if status in ACTIVE_WAITLIST_STATUSES:
+            entry_doctor_id = str(entry["doctor_id"])
+            if entry_doctor_id != str(doctor_id):
+                raise ValueError(
+                    "Waitlist entry doctor does not match the blackout owner."
+                )
 
-            transact_items.append({
-                "Update": {
-                    "TableName": waitlist_counter_table.name,
-                    "Key": {
-                        "patient_id": {"S": patient_id}
-                    },
-                    "UpdateExpression":
-                        "SET active_count = active_count - :one",
-                    "ConditionExpression":
-                        "active_count >= :one",
-                    "ExpressionAttributeValues": {
-                        ":one": {"N": "1"}
-                    }
-                }
-            })
-
+            active_entries_by_patient[patient_id] = (
+                active_entries_by_patient.get(patient_id, 0) + 1
+            )
             active_count_decremented += 1
 
-    # Delete active hold offers, only if they are still ACTIVE
-    for offer in active_offers:
+            if (
+                status == "OFFERED"
+                and str(entry.get("offer_status", "")).upper()
+                in ACTIVE_OFFER_STATUSES
+            ):
+                active_offers_deleted += 1
 
-        offer_id = str(offer["offer_id"])
-
+    # One counter update per patient avoids targeting the same item more than
+    # once in a DynamoDB transaction when multiple slots are in the blackout.
+    for patient_id, decrement in active_entries_by_patient.items():
         transact_items.append({
-            "Delete": {
-                "TableName": hold_offers_table.name,
+            "Update": {
+                "TableName": waitlist_table.name,
                 "Key": {
-                    "offer_id": {"S": offer_id}
+                    "PK": {"S": f"PATIENT#{patient_id}"},
+                    "SK": {"S": "META#WAITLIST_COUNTER"}
                 },
-                "ConditionExpression": "#s = :active",
-                "ExpressionAttributeNames": {"#s": "status"},
+                "UpdateExpression": (
+                    "SET #total = #total - :count, "
+                    "#by_doctor.#doctor = "
+                    "#by_doctor.#doctor - :count"
+                ),
+                "ConditionExpression": (
+                    "#total >= :count AND #by_doctor.#doctor >= :count"
+                ),
+                "ExpressionAttributeNames": {
+                    "#total": "total_active",
+                    "#by_doctor": "active_by_doctor",
+                    "#doctor": str(doctor_id)
+                },
                 "ExpressionAttributeValues": {
-                    ":active": {"S": "ACTIVE"}
+                    ":count": {"N": str(decrement)}
                 }
             }
         })
@@ -478,7 +433,7 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
         )
 
     # -------------------------------------------------
-    # STEP 4: RELEASE ACTIVE HOLDS IN MYSQL TRANSACTION
+    # STEP 3: RELEASE ACTIVE HOLDS IN MYSQL TRANSACTION
     # (uncommitted: the caller commits or rolls back)
     # -------------------------------------------------
 
@@ -534,7 +489,7 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
             )
 
     # -------------------------------------------------
-    # STEP 5: EXECUTE DYNAMODB TRANSACTION (LAST)
+    # STEP 4: EXECUTE DYNAMODB TRANSACTION (LAST)
     # All-or-nothing. If it fails, nothing was applied in DynamoDB and the
     # exception makes the caller roll back the MySQL changes from Step 4.
     # -------------------------------------------------
@@ -568,7 +523,7 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
         slot_id_str,
         len(waitlist_entries),
         active_count_decremented,
-        len(active_offers),
+        active_offers_deleted,
         released_hold_count,
         request_id
     )
@@ -576,7 +531,7 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
     return {
         "waitlistDeleted": len(waitlist_entries),
         "activeCountersDecremented": active_count_decremented,
-        "offersDeleted": len(active_offers),
+        "offersDeleted": active_offers_deleted,
         "holdsReleased": released_hold_count
     }
 
@@ -584,6 +539,75 @@ def delete_slot_waitlist_entries(slot_id, cursor, request_id):
 # =========================================================
 # 6. CREATE BLACKOUT AND CANCEL APPOINTMENTS
 # =========================================================
+
+def publish_blackout_notification(
+    doctor_id,
+    blackout_id,
+    blackout_date,
+    slot_details,
+    cancelled_count,
+    waitlist_cleanup,
+    request_id
+):
+    """Email the blackout and affected-slot summary through SNS."""
+    if slot_details:
+        slot_lines = [
+            (
+                f"- Slot {slot['slotId']}: {slot['date']} "
+                f"{slot['startTime']}-{slot['endTime']} (CLOSED)"
+            )
+            for slot in slot_details
+        ]
+    else:
+        slot_lines = ["- No generated slots existed for this date."]
+
+    message = "\n".join([
+        "A doctor blackout was created in MediSlot.",
+        "",
+        f"Doctor ID: {doctor_id}",
+        f"Blackout ID: {blackout_id}",
+        f"Blackout date: {blackout_date}",
+        f"Appointments cancelled: {cancelled_count}",
+        f"Waitlist entries removed: {waitlist_cleanup['waitlistDeleted']}",
+        (
+            "Active waitlist offers closed: "
+            f"{waitlist_cleanup['offersDeleted']}"
+        ),
+        f"Active slot holds released: {waitlist_cleanup['holdsReleased']}",
+        "",
+        "Slots closed:",
+        *slot_lines,
+        "",
+        f"Request ID: {request_id}"
+    ])
+
+    try:
+        result = sns_client.publish(
+            TopicArn=SNS_TOPIC_ARN,
+            Subject=f"MediSlot blackout created: {blackout_date}",
+            Message=message
+        )
+        logger.info(
+            "Blackout notification published to SNS. blackout_id=%s "
+            "message_id=%s request_id=%s",
+            blackout_id,
+            result.get("MessageId"),
+            request_id
+        )
+        return {
+            "status": "SENT",
+            "messageId": result.get("MessageId")
+        }
+
+    except (BotoCoreError, ClientError):
+        logger.exception(
+            "Could not publish blackout notification. "
+            "blackout_id=%s request_id=%s",
+            blackout_id,
+            request_id
+        )
+        return {"status": "FAILED"}
+
 
 def create_blackout(doctor_id, blackout_date, request_id):
     connection = None
@@ -649,6 +673,9 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 """
                 SELECT
                     slot_id,
+                    slot_date,
+                    start_time,
+                    end_time,
                     status
                 FROM appointment_slot
                 WHERE doctor_id = %s
@@ -662,6 +689,16 @@ def create_blackout(doctor_id, blackout_date, request_id):
 
             slot_ids = [
                 row["slot_id"]
+                for row in slots
+            ]
+            slot_details = [
+                {
+                    "slotId": row["slot_id"],
+                    "date": row["slot_date"],
+                    "startTime": row["start_time"],
+                    "endTime": row["end_time"],
+                    "status": "CLOSED"
+                }
                 for row in slots
             ]
 
@@ -858,6 +895,7 @@ def create_blackout(doctor_id, blackout_date, request_id):
 
                     cleanup_result = delete_slot_waitlist_entries(
                         slot_id,
+                        doctor_id,
                         cursor,
                         request_id
                     )
@@ -909,6 +947,15 @@ def create_blackout(doctor_id, blackout_date, request_id):
 
         connection.commit()
         transaction_committed = True
+        notification = publish_blackout_notification(
+            doctor_id,
+            blackout_id,
+            blackout_date,
+            slot_details,
+            cancelled_count,
+            waitlist_cleanup,
+            request_id
+        )
 
         logger.info(
             "Blackout transaction committed successfully. "
@@ -935,7 +982,8 @@ def create_blackout(doctor_id, blackout_date, request_id):
             },
             "slots": {
                 "totalFound": len(slot_ids),
-                "closed": closed_slot_count
+                "closed": closed_slot_count,
+                "details": slot_details
             },
             "appointments": {
                 "cancelled": cancelled_count,
@@ -947,7 +995,8 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 "moneyTransferred": False,
                 "details": refund_results
             },
-            "waitlistCleanup": waitlist_cleanup
+            "waitlistCleanup": waitlist_cleanup,
+            "notification": notification
         })
 
     except Exception:

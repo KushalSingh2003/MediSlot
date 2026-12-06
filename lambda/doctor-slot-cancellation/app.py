@@ -6,8 +6,9 @@ import pymysql
 
 from datetime import date, datetime, time
 from decimal import Decimal
+from time import sleep
 from pymysql.cursors import DictCursor
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Key
 
 
@@ -39,22 +40,20 @@ secrets_manager = boto3.client(
 )
 
 
-# DynamoDB tables used by the waitlist workflow.
+# Unified DynamoDB waitlist table.
 dynamodb = boto3.resource("dynamodb", region_name=AWS_REGION)
 dynamodb_client = boto3.client("dynamodb", region_name=AWS_REGION)
+sns_client = boto3.client("sns", region_name=AWS_REGION)
 
 WAITLIST_TABLE_NAME = os.environ["WAITLIST_TABLE_NAME"]
-WAITLIST_COUNTER_TABLE_NAME = os.environ["WAITLIST_COUNTER_TABLE_NAME"]
-PATIENT_SLOT_WAITLIST_TABLE_NAME = os.environ["PATIENT_SLOT_WAITLIST_TABLE_NAME"]
-HOLD_OFFERS_TABLE_NAME = os.environ["HOLD_OFFERS_TABLE_NAME"]
+SNS_TOPIC_ARN = os.environ["SNS_TOPIC_ARN"]
 
 waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
-waitlist_counter_table = dynamodb.Table(WAITLIST_COUNTER_TABLE_NAME)
-patient_slot_waitlist_table = dynamodb.Table(PATIENT_SLOT_WAITLIST_TABLE_NAME)
-hold_offers_table = dynamodb.Table(HOLD_OFFERS_TABLE_NAME)
 
 ACTIVE_WAITLIST_STATUSES = {"WAITING", "OFFERED"}
 ACTIVE_OFFER_STATUSES = {"ACTIVE", "ACCEPTING", "EXPIRING"}
+WAITLIST_CLEANUP_MAX_QUERY_PASSES = 6
+WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS = 3
 
 
 # =========================================================
@@ -210,7 +209,8 @@ def query_all_waitlist_entries(slot_id):
 
     while True:
         params = {
-            "KeyConditionExpression": Key("slot_id").eq(slot_id)
+            "IndexName": "slot-join-index",
+            "KeyConditionExpression": Key("GSI1PK").eq(f"SLOT#{slot_id}")
         }
 
         if last_evaluated_key:
@@ -226,129 +226,141 @@ def query_all_waitlist_entries(slot_id):
     return entries
 
 
-def query_all_hold_offers(slot_id):
-    """Read every hold offer for a slot through the slot-index GSI."""
-    offers = []
-    last_evaluated_key = None
-    slot_id = str(slot_id)
-
-    while True:
-        params = {
-            "IndexName": "slot-index",
-            "KeyConditionExpression": Key("slot_id").eq(slot_id)
-        }
-
-        if last_evaluated_key:
-            params["ExclusiveStartKey"] = last_evaluated_key
-
-        result = hold_offers_table.query(**params)
-        offers.extend(result.get("Items", []))
-        last_evaluated_key = result.get("LastEvaluatedKey")
-
-        if not last_evaluated_key:
-            break
-
-    return offers
-
-
-def delete_waitlist_entry_transactionally(entry, slot_id):
+def delete_waitlist_entry_transactionally(entry):
     """
-    Delete one waitlist entry and its uniqueness record atomically.
-    Decrement active_count only for WAITING/OFFERED entries.
+    Delete one unified waitlist entry and update its patient counters atomically.
 
     One entry per transaction keeps each request well below DynamoDB's
     100-action TransactWriteItems limit and makes retries idempotent:
     the conditional waitlist delete prevents a second counter decrement.
     """
     patient_id = str(entry["patient_id"])
-    joined_key = str(entry["joined_key"])
-    slot_id = str(slot_id)
+    doctor_id = str(entry["doctor_id"])
     status = str(entry.get("status", "")).upper()
-
-    transact_items = [
-        {
-            "Delete": {
-                "TableName": WAITLIST_TABLE_NAME,
-                "Key": {
-                    "slot_id": {"S": slot_id},
-                    "joined_key": {"S": joined_key}
-                },
-                "ConditionExpression": "attribute_exists(joined_key)"
-            }
-        },
-        {
-            "Delete": {
-                "TableName": PATIENT_SLOT_WAITLIST_TABLE_NAME,
-                "Key": {
-                    "patient_slot_key": {
-                        "S": f"{patient_id}#{slot_id}"
-                    }
-                }
-            }
-        }
-    ]
+    entry_key = {
+        "PK": {"S": str(entry["PK"])},
+        "SK": {"S": str(entry["SK"])}
+    }
 
     if status in ACTIVE_WAITLIST_STATUSES:
-        transact_items.append(
+        transact_items = [
+            {
+                "Delete": {
+                    "TableName": WAITLIST_TABLE_NAME,
+                    "Key": entry_key,
+                    "ConditionExpression": (
+                        "attribute_exists(PK) AND "
+                        "#status IN (:waiting, :offered)"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#status": "status"
+                    },
+                    "ExpressionAttributeValues": {
+                        ":waiting": {"S": "WAITING"},
+                        ":offered": {"S": "OFFERED"}
+                    }
+                }
+            },
             {
                 "Update": {
-                    "TableName": WAITLIST_COUNTER_TABLE_NAME,
+                    "TableName": WAITLIST_TABLE_NAME,
                     "Key": {
-                        "patient_id": {"S": patient_id}
+                        "PK": {"S": f"PATIENT#{patient_id}"},
+                        "SK": {"S": "META#WAITLIST_COUNTER"}
                     },
                     "UpdateExpression": (
-                        "SET active_count = active_count - :one"
+                        "SET #total = #total - :one, "
+                        "#by_doctor.#doctor = "
+                        "#by_doctor.#doctor - :one"
                     ),
-                    "ConditionExpression": "active_count >= :one",
+                    "ConditionExpression": (
+                        "#total >= :one AND #by_doctor.#doctor >= :one"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#total": "total_active",
+                        "#by_doctor": "active_by_doctor",
+                        "#doctor": doctor_id
+                    },
                     "ExpressionAttributeValues": {
                         ":one": {"N": "1"}
                     }
                 }
             }
-        )
-
-    dynamodb_client.transact_write_items(
-        TransactItems=transact_items
-    )
-
-    return status in ACTIVE_WAITLIST_STATUSES
-
-
-def delete_active_hold_offer(offer):
-    """
-    Delete only live/in-progress offers.
-    Accepted or otherwise terminal offers are retained as audit history.
-    """
-    offer_id = str(offer["offer_id"])
-    status = str(offer.get("status", "")).upper()
-
-    if status not in ACTIVE_OFFER_STATUSES:
-        return False
+        ]
+    else:
+        transact_items = [
+            {
+                "Delete": {
+                    "TableName": WAITLIST_TABLE_NAME,
+                    "Key": entry_key,
+                    "ConditionExpression": "attribute_exists(PK)"
+                }
+            }
+        ]
 
     try:
-        hold_offers_table.delete_item(
-            Key={"offer_id": offer_id},
-            ConditionExpression="#status IN (:active, :accepting, :expiring)",
-            ExpressionAttributeNames={"#status": "status"},
-            ExpressionAttributeValues={
-                ":active": "ACTIVE",
-                ":accepting": "ACCEPTING",
-                ":expiring": "EXPIRING"
-            }
+        dynamodb_client.transact_write_items(
+            TransactItems=transact_items
         )
-        return True
+        return status in ACTIVE_WAITLIST_STATUSES
 
     except ClientError as exc:
         error_code = exc.response.get("Error", {}).get("Code")
+        if error_code != "TransactionCanceledException":
+            raise
 
-        if error_code == "ConditionalCheckFailedException":
-            # Another workflow may have accepted/expired the offer first.
-            logger.warning(
-                "Hold offer changed before cleanup; retaining current state. "
-                "offer_id=%s",
-                offer_id
-            )
-            return False
+        current_entry = waitlist_table.get_item(
+            Key={
+                "PK": str(entry["PK"]),
+                "SK": str(entry["SK"])
+            },
+            ConsistentRead=True
+        ).get("Item")
+
+        if not current_entry:
+            # Another workflow already removed this entry and adjusted its
+            # counter in the same transaction.
+            return None
+
+        current_status = str(current_entry.get("status", "")).upper()
+        if (
+            status in ACTIVE_WAITLIST_STATUSES
+            and current_status not in ACTIVE_WAITLIST_STATUSES
+        ):
+            # A terminal entry is not counted. Remove it without decrementing
+            # the counter, which the other workflow has already adjusted.
+            try:
+                dynamodb_client.transact_write_items(
+                    TransactItems=[
+                        {
+                            "Delete": {
+                                "TableName": WAITLIST_TABLE_NAME,
+                                "Key": entry_key,
+                                "ConditionExpression": (
+                                    "attribute_exists(PK)"
+                                )
+                            }
+                        }
+                    ]
+                )
+                return False
+            except ClientError as retry_exc:
+                if retry_exc.response.get("Error", {}).get("Code") != \
+                        "TransactionCanceledException":
+                    raise
+
+                latest_entry = waitlist_table.get_item(
+                    Key={
+                        "PK": str(entry["PK"]),
+                        "SK": str(entry["SK"])
+                    },
+                    ConsistentRead=True
+                ).get("Item")
+
+                if not latest_entry:
+                    return None
+
+                raise
 
         raise
 
@@ -357,12 +369,9 @@ def cleanup_waitlist_for_slot(slot_id, request_id):
     """
     Remove all waitlist entries for the cancelled slot.
 
-    Each entry's deletion, uniqueness-key deletion and (when applicable)
-    patient counter decrement are one DynamoDB transaction. Offers are
-    then deleted if they are still ACTIVE/ACCEPTING/EXPIRING.
-
-    The function is safe to retry after a partial failure: already-deleted
-    entries are no longer returned by the next query.
+    Each entry deletion and (when applicable) patient-counter decrement are
+    one DynamoDB transaction. The slot's offer metadata is part of the entry,
+    so deleting the entry also removes its DynamoDB offer state.
     """
     slot_id = str(slot_id)
 
@@ -372,36 +381,63 @@ def cleanup_waitlist_for_slot(slot_id, request_id):
         request_id
     )
 
-    entries = query_all_waitlist_entries(slot_id)
     entries_deleted = 0
     active_counters_decremented = 0
-    released_patient_ids = set()
-
-    for entry in entries:
-        was_active = delete_waitlist_entry_transactionally(
-            entry,
-            slot_id
-        )
-
-        entries_deleted += 1
-        released_patient_ids.add(str(entry["patient_id"]))
-
-        if was_active:
-            active_counters_decremented += 1
-
-    offers = query_all_hold_offers(slot_id)
     offers_deleted = 0
+    released_patient_ids = set()
+    empty_confirmations = 0
+    query_passes = 0
 
-    for offer in offers:
-        if delete_active_hold_offer(offer):
-            offers_deleted += 1
+    while (
+        query_passes < WAITLIST_CLEANUP_MAX_QUERY_PASSES
+        and empty_confirmations < WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS
+    ):
+        query_passes += 1
+        entries = query_all_waitlist_entries(slot_id)
+
+        if not entries:
+            empty_confirmations += 1
+            if empty_confirmations < WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS:
+                sleep(0.5)
+            continue
+
+        empty_confirmations = 0
+
+        for entry in entries:
+            was_active = delete_waitlist_entry_transactionally(entry)
+
+            if was_active is None:
+                continue
+
+            entries_deleted += 1
+            released_patient_ids.add(str(entry["patient_id"]))
+
+            if was_active:
+                active_counters_decremented += 1
+                if (
+                    str(entry.get("status", "")).upper() == "OFFERED"
+                    and str(entry.get("offer_status", "")).upper()
+                    in ACTIVE_OFFER_STATUSES
+                ):
+                    offers_deleted += 1
+
+    cleanup_complete = (
+        empty_confirmations >= WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS
+    )
+    if not cleanup_complete:
+        logger.warning(
+            "Waitlist cleanup did not reach repeated empty GSI queries. "
+            "Retry/reconciliation is required. slot_id=%s request_id=%s",
+            slot_id,
+            request_id
+        )
 
     result = {
         "patientsReleased": len(released_patient_ids),
         "entriesDeleted": entries_deleted,
         "activeCountersDecremented": active_counters_decremented,
         "offersDeleted": offers_deleted,
-        "cleanupComplete": True
+        "cleanupComplete": cleanup_complete
     }
 
     logger.info(
@@ -415,6 +451,61 @@ def cleanup_waitlist_for_slot(slot_id, request_id):
     )
 
     return result
+
+
+def publish_slot_cancellation_notification(
+    doctor_id,
+    slot,
+    cancelled_count,
+    holds_released,
+    cleanup_complete,
+    request_id
+):
+    """Send an SNS email notification for a committed slot cancellation."""
+    message = "\n".join([
+        "A doctor cancelled an appointment slot in MediSlot.",
+        "",
+        f"Doctor ID: {doctor_id}",
+        f"Slot ID: {slot['slot_id']}",
+        f"Date: {slot['slot_date']}",
+        f"Start time: {slot['start_time']}",
+        f"End time: {slot['end_time']}",
+        f"Booked appointments cancelled: {cancelled_count}",
+        f"Active holds released: {holds_released}",
+        (
+            "Waitlist cleanup: complete"
+            if cleanup_complete
+            else "Waitlist cleanup: pending"
+        ),
+        f"Request ID: {request_id}"
+    ])
+
+    try:
+        result = sns_client.publish(
+            TopicArn=SNS_TOPIC_ARN,
+            Subject="MediSlot doctor slot cancellation",
+            Message=message
+        )
+        logger.info(
+            "Slot cancellation email published to SNS. slot_id=%s "
+            "message_id=%s request_id=%s",
+            slot["slot_id"],
+            result.get("MessageId"),
+            request_id
+        )
+        return {
+            "status": "SENT",
+            "messageId": result.get("MessageId")
+        }
+
+    except (BotoCoreError, ClientError):
+        logger.exception(
+            "Could not publish slot cancellation email. slot_id=%s "
+            "request_id=%s",
+            slot["slot_id"],
+            request_id
+        )
+        return {"status": "FAILED"}
 
 
 # =========================================================
@@ -651,6 +742,14 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
 
         refund_recorded = len(refund_results)
         cleanup_complete = waitlist_cleanup["cleanupComplete"]
+        notification = publish_slot_cancellation_notification(
+            doctor_id,
+            slot,
+            cancelled_count,
+            holds_released,
+            cleanup_complete,
+            request_id
+        )
 
         if cleanup_complete:
             message = (
@@ -691,7 +790,8 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
             "holds": {
                 "released": holds_released
             },
-            "waitlistCleanup": waitlist_cleanup
+            "waitlistCleanup": waitlist_cleanup,
+            "notification": notification
         }
 
     except Exception:

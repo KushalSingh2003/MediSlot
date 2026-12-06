@@ -22,10 +22,11 @@ ddb = boto3.resource("dynamodb")
 events = boto3.client("events")
 
 waitlist = ddb.Table(os.environ["WAITLIST_TABLE_NAME"])
-offers = ddb.Table(os.environ["HOLD_OFFERS_TABLE_NAME"])
 
 BUS = os.environ["EVENT_BUS_NAME"]
 HOLD_MINUTES = int(os.environ.get("HOLD_MINUTES", "15"))
+PROMOTION_EVENT_SK = "META#PROMOTION_EVENT"
+EVENT_MARKER_TTL_SECONDS = 86400
 
 
 def db():
@@ -102,23 +103,36 @@ def lambda_handler(event, context):
                 logger.warning("Ignoring event without slot ID")
                 continue
 
-            marker_id = "EVENT#" + event_id
+            marker_key = {
+                "PK": f"EVENT#{event_id}",
+                "SK": PROMOTION_EVENT_SK
+            }
 
             try:
-                logger.info("Creating event processing marker: %s", marker_id)
+                logger.info("Creating event processing marker: %s", event_id)
 
-                offers.put_item(
+                waitlist.put_item(
                     Item={
-                        "offer_id": marker_id,
+                        **marker_key,
+                        "entity": "PROMOTION_EVENT",
+                        "event_id": event_id,
+                        "slot_id": slot_id,
                         "status": "EVENT_PROCESSING",
-                        "ttl": int(datetime.now(timezone.utc).timestamp()) + 86400
+                        "ttl": (
+                            int(datetime.now(timezone.utc).timestamp())
+                            + EVENT_MARKER_TTL_SECONDS
+                        )
                     },
-                    ConditionExpression="attribute_not_exists(offer_id)"
+                    ConditionExpression="attribute_not_exists(PK)"
                 )
 
                 logger.info("Event processing marker created")
 
-            except offers.meta.client.exceptions.ConditionalCheckFailedException:
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") != \
+                        "ConditionalCheckFailedException":
+                    raise
+
                 logger.info("Duplicate event ignored: %s", event_id)
                 continue
 
@@ -133,11 +147,15 @@ def lambda_handler(event, context):
                     result
                 )
 
-                offers.update_item(
-                    Key={"offer_id": marker_id},
+                waitlist.update_item(
+                    Key=marker_key,
                     UpdateExpression="SET #s=:done",
+                    ConditionExpression="#s=:processing",
                     ExpressionAttributeNames={"#s": "status"},
-                    ExpressionAttributeValues={":done": "EVENT_PROCESSED"}
+                    ExpressionAttributeValues={
+                        ":done": "EVENT_PROCESSED",
+                        ":processing": "EVENT_PROCESSING"
+                    }
                 )
 
                 logger.info("Event marked as EVENT_PROCESSED: %s", event_id)
@@ -152,8 +170,8 @@ def lambda_handler(event, context):
 
                 if event_id:
                     try:
-                        offers.delete_item(
-                            Key={"offer_id": marker_id},
+                        waitlist.delete_item(
+                            Key=marker_key,
                             ConditionExpression="#s=:processing",
                             ExpressionAttributeNames={"#s": "status"},
                             ExpressionAttributeValues={
@@ -187,20 +205,20 @@ def promote(slot_id, event_id):
     # get all the wailtist patients for that particular slot and then promote the first patient in the list to hold the slot capacity
 
     response = waitlist.query(
+        IndexName="slot-join-index",
         KeyConditionExpression=boto3.dynamodb.conditions.Key(
-            "slot_id"
-        ).eq(slot_id),
-        ConsistentRead=True
+            "GSI1PK"
+        ).eq(f"SLOT#{slot_id}")
     )
 
     entries = response.get("Items", [])
 
     while response.get("LastEvaluatedKey"):
         response = waitlist.query(
+            IndexName="slot-join-index",
             KeyConditionExpression=boto3.dynamodb.conditions.Key(
-                "slot_id"
-            ).eq(slot_id),
-            ConsistentRead=True,
+                "GSI1PK"
+            ).eq(f"SLOT#{slot_id}"),
             ExclusiveStartKey=response["LastEvaluatedKey"]
         )
         entries += response.get("Items", [])
@@ -222,6 +240,12 @@ def promote(slot_id, event_id):
         now = datetime.now(timezone.utc)
         expires = now + timedelta(minutes=HOLD_MINUTES)
         offer_id = uuid.uuid4().hex
+        offered_at = now.isoformat(
+            timespec="microseconds"
+        ).replace("+00:00", "Z")
+        expires_at = expires.isoformat(
+            timespec="microseconds"
+        ).replace("+00:00", "Z")
 
         logger.info(
             "Eligible patient found. SlotId=%s OfferId=%s",
@@ -293,61 +317,74 @@ def promote(slot_id, event_id):
 
                 waitlist.update_item(
                     Key={
-                        "slot_id": slot_id,
-                        "joined_key": entry["joined_key"]
+                        "PK": entry["PK"],
+                        "SK": entry["SK"]
                     },
-                    UpdateExpression="SET #s=:offered, offer_id=:oid, offered_at=:now",
-                    ConditionExpression="#s=:waiting",
-                    ExpressionAttributeNames={"#s": "status"},
+                    UpdateExpression=(
+                        "SET #status=:offered, offer_id=:offer_id, "
+                        "offered_at=:now, offer_status=:active, "
+                        "expires_at=:expires, source_event_id=:event_id"
+                    ),
+                    ConditionExpression="#status=:waiting",
+                    ExpressionAttributeNames={
+                        "#status": "status"
+                    },
                     ExpressionAttributeValues={
                         ":offered": "OFFERED",
                         ":waiting": "WAITING",
-                        ":oid": offer_id,
-                        ":now": now.isoformat()
+                        ":offer_id": offer_id,
+                        ":now": offered_at,
+                        ":active": "ACTIVE",
+                        ":expires": expires_at,
+                        ":event_id": event_id
                     }
                 )
 
                 logger.info("Waitlist entry updated successfully")
 
-                logger.info("Creating hold offer in DynamoDB")
-
-                offers.put_item(
-                    Item={
-                        "offer_id": offer_id,
-                        "slot_id": slot_id,
-                        "patient_id": str(entry["patient_id"]),
-                        "waitlist_id": entry["waitlist_id"],
-                        "joined_key": entry["joined_key"],
-                        "status": "ACTIVE",
-                        "created_at": now.isoformat(),
-                        "expires_at": expires.isoformat(),
-                        "ttl": int(expires.timestamp()),
-                        "source_event_id": event_id
-                    },
-                    ConditionExpression="attribute_not_exists(offer_id)"
-                )
-
-                logger.info("DynamoDB offer created: %s", offer_id)
-
             except Exception:
-                logger.exception("DynamoDB offer creation failed")
+                logger.exception("Could not update waitlist entry to OFFERED")
 
                 try:
-                    # if DynamoDB offer creation fails, we need to restore the waitlist entry back to WAITING and remove the hold from RDS
-                    waitlist.update_item(
+                    current_entry = waitlist.get_item(
                         Key={
-                            "slot_id": slot_id,
-                            "joined_key": entry["joined_key"]
+                            "PK": entry["PK"],
+                            "SK": entry["SK"]
                         },
-                        UpdateExpression="SET #s=:waiting REMOVE offer_id, offered_at",
-                        ConditionExpression="#s=:offered",
-                        ExpressionAttributeNames={"#s": "status"},
-                        ExpressionAttributeValues={
-                            ":waiting": "WAITING",
-                            ":offered": "OFFERED"
-                        }
-                    )
-                    logger.info("Waitlist entry restored to WAITING")
+                        ConsistentRead=True
+                    ).get("Item")
+
+                    if (
+                        current_entry
+                        and current_entry.get("offer_id") == offer_id
+                        and current_entry.get("offer_status") == "ACTIVE"
+                    ):
+                        waitlist.update_item(
+                            Key={
+                                "PK": entry["PK"],
+                                "SK": entry["SK"]
+                            },
+                            UpdateExpression=(
+                                "SET #status=:waiting "
+                                "REMOVE offer_id, offered_at, offer_status, "
+                                "expires_at, source_event_id"
+                            ),
+                            ConditionExpression=(
+                                "#status=:offered AND "
+                                "offer_id=:offer_id AND "
+                                "offer_status=:active"
+                            ),
+                            ExpressionAttributeNames={
+                                "#status": "status"
+                            },
+                            ExpressionAttributeValues={
+                                ":waiting": "WAITING",
+                                ":offered": "OFFERED",
+                                ":offer_id": offer_id,
+                                ":active": "ACTIVE"
+                            }
+                        )
+                        logger.info("Waitlist entry restored to WAITING")
 
                 except Exception:
                     logger.exception("Could not restore waitlist entry")
@@ -392,7 +429,7 @@ def promote(slot_id, event_id):
                             "slotId": slot_id,
                             "patientId": str(entry["patient_id"]),
                             "waitlistId": entry["waitlist_id"],
-                            "expiresAt": expires.isoformat()
+                            "expiresAt": expires_at
                         })
                     }
                 ]

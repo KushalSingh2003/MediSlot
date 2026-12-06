@@ -9,6 +9,7 @@ from decimal import Decimal
 import boto3
 import pymysql
 from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import BotoCoreError, ClientError
 from pymysql.err import MySQLError
 
@@ -31,37 +32,19 @@ SSM_PREFIX = os.environ.get("SSM_PREFIX", f"/medislot/{ENV}")
 
 WAITLIST_TABLE_NAME = os.environ.get("WAITLIST_TABLE_NAME")
 IDEMPOTENCY_TABLE_NAME = os.environ.get("IDEMPOTENCY_TABLE_NAME")
-RESCHEDULE_CLAIMS_TABLE_NAME = os.environ.get("RESCHEDULE_CLAIMS_TABLE_NAME")
 EVENT_BUS_NAME = os.environ.get("EVENT_BUS_NAME")
-WAITLIST_COUNTER_TABLE_NAME = os.environ["WAITLIST_COUNTER_TABLE_NAME"]
-PATIENT_SLOT_WAITLIST_TABLE_NAME = os.environ[
-    "PATIENT_SLOT_WAITLIST_TABLE_NAME"
-]
-
-MAX_ACTIVE_WAITLISTS = 5
 
 WAITLIST_TABLE = dynamodb.Table(WAITLIST_TABLE_NAME) if WAITLIST_TABLE_NAME else None
 IDEMPOTENCY_TABLE = (
     dynamodb.Table(IDEMPOTENCY_TABLE_NAME) if IDEMPOTENCY_TABLE_NAME else None
 )
-RESCHEDULE_CLAIMS_TABLE = (
-    dynamodb.Table(RESCHEDULE_CLAIMS_TABLE_NAME)
-    if RESCHEDULE_CLAIMS_TABLE_NAME else None
-)
-WAITLIST_COUNTER_TABLE = (
-    dynamodb.Table(WAITLIST_COUNTER_TABLE_NAME)
-    if WAITLIST_COUNTER_TABLE_NAME else None
-)
-
-PATIENT_SLOT_WAITLIST_TABLE = (
-    dynamodb.Table(PATIENT_SLOT_WAITLIST_TABLE_NAME)
-    if PATIENT_SLOT_WAITLIST_TABLE_NAME else None
-)
+DYNAMODB_SERIALIZER = TypeSerializer()
 
 MAX_RESCHEDULES = 2
 MIN_HOURS_BEFORE_APPOINTMENT = 6
 IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 CLAIM_TTL_SECONDS = 7 * 24 * 60 * 60
+RESCHEDULE_CLAIM_PREFIX = "RESCHEDULE_CLAIM#"
 
 
 # ---------------------------------------------------------------------------
@@ -350,13 +333,14 @@ def fail_idempotency(key, error_code, request_id):
 
 def create_saga_claim(execution_id, patient_id, appointment_id,
                       old_slot_id, new_slot_id, request_id):
-    if not RESCHEDULE_CLAIMS_TABLE:
-        raise RuntimeError("RESCHEDULE_CLAIMS_TABLE_NAME is not configured")
+    if not IDEMPOTENCY_TABLE:
+        raise RuntimeError("IDEMPOTENCY_TABLE_NAME is not configured")
 
     now = int(datetime.now(timezone.utc).timestamp())
-    RESCHEDULE_CLAIMS_TABLE.put_item(
+    IDEMPOTENCY_TABLE.put_item(
         Item={
-            "execution_id": execution_id,
+            "idem_key": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}",
+            "record_type": "RESCHEDULE_SAGA_CLAIM",
             "patient_id": patient_id,
             "appointment_id": str(appointment_id),
             "old_slot_id": str(old_slot_id),
@@ -366,7 +350,7 @@ def create_saga_claim(execution_id, patient_id, appointment_id,
             "request_id": request_id,
             "ttl": now + CLAIM_TTL_SECONDS,
         },
-        ConditionExpression="attribute_not_exists(execution_id)",
+        ConditionExpression="attribute_not_exists(idem_key)",
     )
     logger.info("SAGA_CLAIM_CREATED request_id=%s execution_id=%s",
                 request_id, execution_id)
@@ -386,8 +370,11 @@ def update_saga_claim(execution_id, status, request_id, extra=None):
             values[value_token] = value
             expression += f", {name_token} = {value_token}"
 
-    RESCHEDULE_CLAIMS_TABLE.update_item(
-        Key={"execution_id": execution_id},
+    if not IDEMPOTENCY_TABLE:
+        raise RuntimeError("IDEMPOTENCY_TABLE_NAME is not configured")
+
+    IDEMPOTENCY_TABLE.update_item(
+        Key={"idem_key": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}"},
         UpdateExpression=expression,
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
@@ -869,6 +856,172 @@ def publish_outbox_event(connection, event_detail, request_id):
         return False
 
 
+def get_waitlist_entry_for_slot(patient_id, slot_id):
+    if not WAITLIST_TABLE:
+        raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
+
+    return WAITLIST_TABLE.get_item(
+        Key={
+            "PK": f"PATIENT#{patient_id}",
+            "SK": f"WAITLIST#SLOT#{slot_id}",
+        },
+        ConsistentRead=True,
+    ).get("Item")
+
+
+def remove_waiting_waitlist_entry(entry):
+    if not WAITLIST_TABLE:
+        raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
+    if entry.get("status") != "WAITING":
+        raise ConflictError(
+            "A waitlist offer for the destination slot must be actioned first"
+        )
+
+    doctor_id = str(entry["doctor_id"])
+    try:
+        dynamodb_client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "PK": {"S": entry["PK"]},
+                            "SK": {"S": "META#WAITLIST_COUNTER"},
+                        },
+                        "UpdateExpression": (
+                            "SET #total = #total - :one, "
+                            "#by_doctor.#doctor = #by_doctor.#doctor - :one"
+                        ),
+                        "ConditionExpression": (
+                            "#total >= :one AND #by_doctor.#doctor >= :one"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#total": "total_active",
+                            "#by_doctor": "active_by_doctor",
+                            "#doctor": doctor_id,
+                        },
+                        "ExpressionAttributeValues": {
+                            ":one": {"N": "1"},
+                        },
+                    }
+                },
+                {
+                    "Delete": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "PK": {"S": entry["PK"]},
+                            "SK": {"S": entry["SK"]},
+                        },
+                        "ConditionExpression": (
+                            "#status = :waiting "
+                            "AND waitlist_id = :waitlist_id"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#status": "status",
+                        },
+                        "ExpressionAttributeValues": {
+                            ":waiting": {"S": "WAITING"},
+                            ":waitlist_id": {"S": str(entry["waitlist_id"])},
+                        },
+                    }
+                },
+            ]
+        )
+        return True
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != \
+                "TransactionCanceledException":
+            raise
+
+        current = WAITLIST_TABLE.get_item(
+            Key={"PK": entry["PK"], "SK": entry["SK"]},
+            ConsistentRead=True,
+        ).get("Item")
+        if not current:
+            return False
+        if current.get("status") != "WAITING":
+            raise ConflictError(
+                "The destination waitlist entry changed while rescheduling"
+            ) from exc
+        raise
+
+
+def restore_waitlist_entry(entry):
+    if not WAITLIST_TABLE:
+        raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
+
+    existing = WAITLIST_TABLE.get_item(
+        Key={"PK": entry["PK"], "SK": entry["SK"]},
+        ConsistentRead=True,
+    ).get("Item")
+    if existing:
+        if (
+            existing.get("waitlist_id") == entry.get("waitlist_id")
+            and existing.get("status") == "WAITING"
+        ):
+            return
+        raise RuntimeError(
+            "Cannot restore the original waitlist entry because another "
+            "entry now occupies that patient/slot key"
+        )
+
+    doctor_id = str(entry["doctor_id"])
+    try:
+        dynamodb_client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "PK": {"S": entry["PK"]},
+                            "SK": {"S": "META#WAITLIST_COUNTER"},
+                        },
+                        "UpdateExpression": (
+                            "SET #total = #total + :one, "
+                            "#by_doctor.#doctor = "
+                            "if_not_exists(#by_doctor.#doctor, :zero) + :one"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#total": "total_active",
+                            "#by_doctor": "active_by_doctor",
+                            "#doctor": doctor_id,
+                        },
+                        "ExpressionAttributeValues": {
+                            ":one": {"N": "1"},
+                            ":zero": {"N": "0"},
+                        },
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Item": {
+                            name: DYNAMODB_SERIALIZER.serialize(value)
+                            for name, value in entry.items()
+                        },
+                        "ConditionExpression": "attribute_not_exists(PK)",
+                    }
+                },
+            ]
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != \
+                "TransactionCanceledException":
+            raise
+
+        current = WAITLIST_TABLE.get_item(
+            Key={"PK": entry["PK"], "SK": entry["SK"]},
+            ConsistentRead=True,
+        ).get("Item")
+        if (
+            current
+            and current.get("waitlist_id") == entry.get("waitlist_id")
+            and current.get("status") == "WAITING"
+        ):
+            return
+        raise
+
+
 # ---------------------------------------------------------------------------
 # POST /patients/me/appointments/{appointmentId}/reschedule
 # ---------------------------------------------------------------------------
@@ -892,8 +1045,11 @@ def handle_reschedule(event, connection, patient_id, request_id):
     patient_lock_name = None
     new_slot_claimed = False
     database_committed = False
+    saga_claim_created = False
     execution_id = str(uuid.uuid4())
     old_slot_id = None
+    target_waitlist_entry = None
+    removed_waitlist_entry = None
 
     try:
         with connection.cursor() as cursor:
@@ -909,6 +1065,21 @@ def handle_reschedule(event, connection, patient_id, request_id):
             old_slot_id = int(appointment["slot_id"])
             new_slot = load_new_slot_for_update(cursor, new_slot_id)
             validate_new_slot(appointment, new_slot)
+
+            target_waitlist_entry = get_waitlist_entry_for_slot(
+                patient_id,
+                new_slot_id,
+            )
+            if target_waitlist_entry:
+                if target_waitlist_entry.get("status") == "OFFERED":
+                    raise ConflictError(
+                        "You have an active offer for the destination slot. "
+                        "Accept or decline it before rescheduling."
+                    )
+                if target_waitlist_entry.get("status") != "WAITING":
+                    raise ConflictError(
+                        "The destination waitlist entry is not in a removable state"
+                    )
         connection.rollback()  # Release read locks before the claim transaction.
 
         create_saga_claim(
@@ -919,6 +1090,7 @@ def handle_reschedule(event, connection, patient_id, request_id):
             new_slot_id,
             request_id,
         )
+        saga_claim_created = True
 
         claim_new_slot(connection, new_slot_id, request_id)
         new_slot_claimed = True
@@ -928,6 +1100,10 @@ def handle_reschedule(event, connection, patient_id, request_id):
             request_id,
             {"new_slot_claimed_at": datetime.now(timezone.utc).isoformat()},
         )
+
+        if target_waitlist_entry:
+            if remove_waiting_waitlist_entry(target_waitlist_entry):
+                removed_waitlist_entry = target_waitlist_entry
 
         event_detail = finalize_reschedule(
             connection,
@@ -974,28 +1150,61 @@ def handle_reschedule(event, connection, patient_id, request_id):
             request_id, execution_id, appointment_id, old_slot_id, new_slot_id
         )
 
+        compensation_error = None
         if new_slot_claimed and not database_committed:
             try:
                 compensate_new_slot(
                     connection, new_slot_id, execution_id, request_id
                 )
-            except CompensationError:
-                fail_idempotency(
-                    idem_key, "COMPENSATION_REQUIRED", request_id
+            except CompensationError as compensation_exc:
+                compensation_error = compensation_exc
+
+        if removed_waitlist_entry and not database_committed:
+            try:
+                restore_waitlist_entry(removed_waitlist_entry)
+            except Exception as restore_exc:
+                logger.exception(
+                    "WAITLIST_RESTORE_FAILED request_id=%s execution_id=%s",
+                    request_id,
+                    execution_id,
                 )
-                return response(
-                    500,
+                compensation_error = restore_exc
+
+        if compensation_error:
+            try:
+                update_saga_claim(
+                    execution_id,
+                    "COMPENSATION_REQUIRED",
+                    request_id,
                     {
-                        "code": "RESCHEDULE_COMPENSATION_REQUIRED",
-                        "message": (
-                            "The reschedule could not be completed and automatic "
-                            "recovery failed. Support intervention is required."
-                        ),
-                        "execution_id": execution_id,
+                        "recovery_error": str(compensation_error)[:500],
+                        "manual_recovery_required": True,
                     },
                 )
+            except Exception:
+                logger.exception(
+                    "SAGA_RECOVERY_STATE_UPDATE_FAILED request_id=%s "
+                    "execution_id=%s",
+                    request_id,
+                    execution_id,
+                )
 
-        if not database_committed:
+            fail_idempotency(
+                idem_key, "COMPENSATION_REQUIRED", request_id
+            )
+            return response(
+                500,
+                {
+                    "code": "RESCHEDULE_COMPENSATION_REQUIRED",
+                    "message": (
+                        "The reschedule could not be completed and automatic "
+                        "recovery failed. Support intervention is required."
+                    ),
+                    "execution_id": execution_id,
+                },
+            )
+
+        if saga_claim_created and not database_committed:
             try:
                 update_saga_claim(
                     execution_id,
@@ -1049,8 +1258,11 @@ def handle_get_waitlists(patient_id, request_id, connection):
 
     while True:
         query_args = {
-            "IndexName": "patient-index",
-            "KeyConditionExpression": Key("patient_id").eq(patient_id),
+            "KeyConditionExpression": (
+                Key("PK").eq(f"PATIENT#{patient_id}")
+                & Key("SK").begins_with("WAITLIST#")
+            ),
+            "ConsistentRead": True,
         }
 
         if last_key:
@@ -1102,14 +1314,14 @@ def handle_get_waitlists(patient_id, request_id, connection):
             slot = slot_details.get(int(slot_id)) if slot_id is not None else None
 
             output.append({
-                "waitlist_id": item.get("waitlist_id") or item.get("joined_key"),
-                "patient_id": item.get("patient_id"),
+                "waitlist_id": item.get("waitlist_id"),
+                "patient_id": str(patient_id),
                 "slot_id": slot_id,
                 "doctor_id": str(slot["doctor_id"]) if slot else None,
                 "slot_date": slot["slot_date"].isoformat() if slot else None,
                 "start_time": str(slot["start_time"]) if slot else None,
                 "end_time": str(slot["end_time"]) if slot else None,
-                "joined_at": item.get("created_at") or item.get("joined_key"),
+                "joined_at": item.get("joined_at"),
                 "status": item.get("status", "WAITING"),
             })
 
@@ -1133,9 +1345,6 @@ def handle_delete_waitlist(event, patient_id, request_id):
     if not WAITLIST_TABLE:
         raise RuntimeError("WAITLIST_TABLE_NAME is not configured")
 
-    if not WAITLIST_COUNTER_TABLE or not PATIENT_SLOT_WAITLIST_TABLE:
-        raise RuntimeError("Waitlist tracking tables are not configured")
-
     path_parameters = event.get("pathParameters") or {}
     waitlist_id = path_parameters.get("waitlistId")
 
@@ -1146,14 +1355,20 @@ def handle_delete_waitlist(event, patient_id, request_id):
 
     patient_id = str(patient_id)
 
-    result = WAITLIST_TABLE.query(
-        IndexName="patient-index",
-        KeyConditionExpression=Key("patient_id").eq(patient_id)
-    )
-
     match = None
-
+    last_key = None
     while True:
+        query_args = {
+            "KeyConditionExpression": (
+                Key("PK").eq(f"PATIENT#{patient_id}")
+                & Key("SK").begins_with("WAITLIST#")
+            ),
+            "ConsistentRead": True,
+        }
+        if last_key:
+            query_args["ExclusiveStartKey"] = last_key
+
+        result = WAITLIST_TABLE.query(**query_args)
         for item in result.get("Items", []):
             if str(item.get("waitlist_id")) == str(waitlist_id):
                 match = item
@@ -1163,15 +1378,8 @@ def handle_delete_waitlist(event, patient_id, request_id):
             break
 
         last_key = result.get("LastEvaluatedKey")
-
         if not last_key:
             break
-
-        result = WAITLIST_TABLE.query(
-            IndexName="patient-index",
-            KeyConditionExpression=Key("patient_id").eq(patient_id),
-            ExclusiveStartKey=last_key
-        )
 
     if not match:
         raise NotFoundError("Waitlist entry not found")
@@ -1182,70 +1390,72 @@ def handle_delete_waitlist(event, patient_id, request_id):
         )
 
     slot_id = str(match["slot_id"])
-    joined_key = match["joined_key"]
-    patient_slot_key = f"{patient_id}#{slot_id}"
+    doctor_id = str(match["doctor_id"])
 
     try:
         dynamodb_client.transact_write_items(
             TransactItems=[
                 {
+                    "Update": {
+                        "TableName": WAITLIST_TABLE_NAME,
+                        "Key": {
+                            "PK": {"S": f"PATIENT#{patient_id}"},
+                            "SK": {"S": "META#WAITLIST_COUNTER"},
+                        },
+                        "UpdateExpression": (
+                            "SET #total = #total - :one, "
+                            "#by_doctor.#doctor = #by_doctor.#doctor - :one"
+                        ),
+                        "ConditionExpression": (
+                            "#total >= :one AND #by_doctor.#doctor >= :one"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#total": "total_active",
+                            "#by_doctor": "active_by_doctor",
+                            "#doctor": doctor_id,
+                        },
+                        "ExpressionAttributeValues": {
+                            ":one": {"N": "1"},
+                        },
+                    },
+                },
+                {
                     "Delete": {
                         "TableName": WAITLIST_TABLE_NAME,
                         "Key": {
-                            "slot_id": {"S": slot_id},
-                            "joined_key": {"S": joined_key}
+                            "PK": {"S": match["PK"]},
+                            "SK": {"S": match["SK"]},
                         },
                         "ConditionExpression": (
-                            "patient_id = :patient_id "
-                            "AND #status = :waiting"
+                            "#status = :waiting "
+                            "AND waitlist_id = :waitlist_id"
                         ),
                         "ExpressionAttributeNames": {
-                            "#status": "status"
+                            "#status": "status",
                         },
                         "ExpressionAttributeValues": {
-                            ":patient_id": {"S": patient_id},
-                            ":waiting": {"S": "WAITING"}
-                        }
-                    }
+                            ":waiting": {"S": "WAITING"},
+                            ":waitlist_id": {"S": str(waitlist_id)},
+                        },
+                    },
                 },
-                {
-                    "Delete": {
-                        "TableName": PATIENT_SLOT_WAITLIST_TABLE_NAME,
-                        "Key": {
-                            "patient_slot_key": {
-                                "S": patient_slot_key
-                            }
-                        },
-                        "ConditionExpression": (
-                            "attribute_not_exists(patient_slot_key) "
-                            "OR waitlist_id = :waitlist_id"
-                        ),
-                        "ExpressionAttributeValues": {
-                            ":waitlist_id": {"S": str(waitlist_id)}
-                        }
-                        
-                    }
-                },
-                {
-                    "Update": {
-                        "TableName": WAITLIST_COUNTER_TABLE_NAME,
-                        "Key": {
-                            "patient_id": {"S": patient_id}
-                        },
-                        "UpdateExpression": (
-                            "SET active_count = active_count - :one"
-                        ),
-                        "ConditionExpression": "active_count > :zero",
-                        "ExpressionAttributeValues": {
-                            ":one": {"N": "1"},
-                            ":zero": {"N": "0"}
-                        }
-                    }
-                }
             ]
         )
 
-    except ClientError:
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == \
+                "TransactionCanceledException":
+            current = WAITLIST_TABLE.get_item(
+                Key={"PK": match["PK"], "SK": match["SK"]},
+                ConsistentRead=True,
+            ).get("Item")
+            if not current:
+                raise NotFoundError("Waitlist entry not found") from exc
+            if current.get("status") != "WAITING":
+                raise InvalidRequestError(
+                    "Only a waiting entry can be removed at this stage."
+                ) from exc
+
         logger.exception(
             "Failed to remove waitlist entry. patient_id=%s waitlist_id=%s",
             patient_id,

@@ -637,16 +637,9 @@ Resources:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
           WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-
-          WAITLIST_COUNTER_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
-
-          PATIENT_SLOT_WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
-
-          HOLD_OFFERS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
+          SNS_TOPIC_ARN:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -780,16 +773,9 @@ Resources:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
           WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-
-          WAITLIST_COUNTER_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
-
-          PATIENT_SLOT_WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
-
-          HOLD_OFFERS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
+          SNS_TOPIC_ARN:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -1002,21 +988,11 @@ Resources:
 
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
 
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
-            
-          WAITLIST_COUNTER_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
-          WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-
-          PATIENT_SLOT_WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
-
-          HOLD_OFFERS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
-
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -1074,26 +1050,13 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
-
-          # DynamoDB tables
-          WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
-
-          RESCHEDULE_CLAIMS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableName'
-
           # EventBridge
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
-
-          WAITLIST_COUNTER_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
-
-          PATIENT_SLOT_WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
 
       VpcConfig:
         SubnetIds: !Split

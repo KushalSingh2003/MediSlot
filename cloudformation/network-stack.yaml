@@ -474,6 +474,11 @@ Outputs:
     Export:
       Name: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
 
+  AppointmentEventsTopicArn:
+    Value: !Ref AppointmentEventsTopic
+    Export:
+      Name: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
   WaitlistPromotionQueueArn:
     Description: ARN of the waitlist promotion queue
     Value: !GetAtt WaitlistPromotionQueue.Arn

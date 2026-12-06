@@ -114,22 +114,7 @@ Resources:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
 
               # DynamoDB permissions
-              - Effect: Allow
-                Action:
-                  - dynamodb:Query
-                  - dynamodb:GetItem
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:DeleteItem
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
-                  - !Sub
-                    - '${TableArn}/index/*'
-                    - TableArn:
-                        Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableArn'
+              
 
               # SQS permissions
               - Effect: Allow
@@ -154,6 +139,22 @@ Resources:
                   - ses:SendEmail
                   - ses:SendRawEmail
                 Resource: '*'
+              - Sid: UnifiedWaitlistTableAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+                  - !Sub
+                    - '${TableArn}/index/*'
+                    - TableArn:
+                        Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
 
   # ==========================================================
   # WAITLIST PROMOTION LAMBDA
@@ -185,9 +186,7 @@ Resources:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
           WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-          HOLD_OFFERS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
+           Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
           HOLD_MINUTES: !Ref HoldMinutes
@@ -244,13 +243,7 @@ Resources:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
           WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableName'
-          HOLD_OFFERS_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-HoldOffersTableName'
-          WAITLIST_COUNTER_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableName'
-          PATIENT_SLOT_WAITLIST_TABLE_NAME:
-            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
 
