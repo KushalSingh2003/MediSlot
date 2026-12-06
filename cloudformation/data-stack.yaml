@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: MediSlot data stack - RDS MySQL, DynamoDB tables, S3 buckets and SSM configuration milestone one also also
+Description: MediSlot data stack - RDS MySQL, DynamoDB tables, S3 buckets and SSM configuration milestone one also some business rules. This stack is deployed first, and its outputs are consumed by the other stacks.
 
 # ============================================================================
 # PARAMETERS
