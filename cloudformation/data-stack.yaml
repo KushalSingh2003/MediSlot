@@ -68,7 +68,7 @@ Parameters:
     Type: String
     Default: medislot
     Description: JWT token issuer
-    MaxActiveWaitlistsPerPatient:
+  MaxActiveWaitlistsPerPatient:
     Type: Number
     Default: 5
     MinValue: 1
