@@ -52,6 +52,12 @@ class ApiError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+
+
+class WaitlistOfferAppointmentLimitReached(Exception):
+    pass
+
+
 class SlotFullError(ApiError):
     def __init__(self, slot_id):
         super().__init__(409, "This slot is full")
@@ -2060,11 +2066,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
             booked_count = cursor.fetchone()["booked_count"]
 
             if booked_count >= MAX_BOOKED_APPOINTMENTS_PER_DOCTOR:
-                raise ApiError(
-                    409,
-                    "You already have the maximum number of booked "
-                    "appointments with this doctor.",
-                )
+                raise WaitlistOfferAppointmentLimitReached()
 
             cursor.execute(
                 """
@@ -2152,6 +2154,25 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
 
         connection.commit()
 
+    except WaitlistOfferAppointmentLimitReached:
+        connection.rollback()
+        logger.info(
+            "Declining waitlist offer because patient reached the "
+            "per-doctor appointment limit. patient_id=%s offer_id=%s",
+            patient_id,
+            offer_id,
+        )
+        return decline_waitlist_offer(
+            connection,
+            patient_id,
+            offer_id,
+            auto_decline_message=(
+                "This offer was declined because you have reached the "
+                f"maximum of {MAX_BOOKED_APPOINTMENTS_PER_DOCTOR} booked "
+                "appointments with this doctor. The next patient will be "
+                "offered the seat."
+            ),
+        )
     except Exception:
         connection.rollback()
         raise
@@ -2175,7 +2196,12 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
     )
 
 
-def decline_waitlist_offer(connection, patient_id, offer_id):
+def decline_waitlist_offer(
+    connection,
+    patient_id,
+    offer_id,
+    auto_decline_message=None,
+):
     patient_id = str(patient_id)
     offer_id = str(offer_id)
     now = datetime.now(timezone.utc)
@@ -2326,6 +2352,9 @@ def decline_waitlist_offer(connection, patient_id, offer_id):
         emit_metrics([utilization])
 
     remove_active_waitlist_entry(entry, "ACTIVE")
+
+    if auto_decline_message:
+        return response(409, {"message": auto_decline_message})
 
     return response(
         200,
