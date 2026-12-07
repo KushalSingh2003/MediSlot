@@ -1,0 +1,392 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: MediSlot event-driven waitlist promotion, hold expiry and email notifications
+
+Parameters:
+  Env:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+
+  ProjectName:
+    Type: String
+    Default: medislot
+
+  ArtifactBucket:
+    Type: String
+
+  ArtifactPrefix:
+    Type: String
+
+  SesFromAddress:
+    Type: String
+    Default: ''
+    Description: Verified SES sender email. Leave blank to deploy with email sending disabled.
+
+  HoldMinutes:
+    Type: Number
+    Default: 15
+    MinValue: 1
+    MaxValue: 60
+
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+  FrontendBaseUrl:
+    Type: String
+    Default: ''
+    Description: Public HTTPS URL of the MediSlot Flask frontend
+
+Resources:
+
+
+  
+
+  # ==========================================================
+  # CLOUDWATCH LOG GROUPS
+  # ==========================================================
+
+  PromotionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-waitlist-promotion'
+      RetentionInDays: !Ref LogRetentionDays
+
+  SweeperLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-hold-expiry-sweeper'
+      RetentionInDays: !Ref LogRetentionDays
+
+  NotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectName}-${Env}-waitlist-notification'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ==========================================================
+  # IAM ROLE FOR WAITLIST LAMBDAS
+  # ==========================================================
+
+  WaitlistLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-${Env}-waitlist-event-lambda-role'
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+
+      Policies:
+        - PolicyName: waitlist-event-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+
+              # CloudWatch logging
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-promotion:*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-hold-expiry-sweeper:*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-notification:*'
+
+              # SSM parameters
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/db/*'
+
+              # Secrets Manager
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+
+              # DynamoDB permissions
+              
+
+              # SQS permissions
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+
+              # EventBridge publishing
+              - Effect: Allow
+                Action:
+                  - events:PutEvents
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
+
+              # SES email permissions
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: '*'
+              - Sid: UnifiedWaitlistTableAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+                  - !Sub
+                    - '${TableArn}/index/*'
+                    - TableArn:
+                        Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+
+  # ==========================================================
+  # WAITLIST PROMOTION LAMBDA
+  # ==========================================================
+
+  PromotionFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-${Env}-waitlist-promotion'
+      Runtime: python3.12
+      Handler: app.lambda_handler
+      Role: !GetAtt WaitlistLambdaRole.Arn
+
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Sub '${ArtifactPrefix}/waitlist-promotion.zip'
+
+      Layers:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-AuthDependenciesLayerArn'
+
+      MemorySize: 512
+      Timeout: 60
+
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref PromotionLogGroup
+
+      Environment:
+        Variables:
+          SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          WAITLIST_TABLE_NAME:
+           Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
+          EVENT_BUS_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
+          HOLD_MINUTES: !Ref HoldMinutes
+
+      VpcConfig:
+        SubnetIds:
+          !Split
+            - ','
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
+
+  # ==========================================================
+  # SQS EVENT SOURCE FOR PROMOTION LAMBDA
+  # ==========================================================
+
+  PromotionEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn:
+        Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+      FunctionName: !Ref PromotionFunction
+      BatchSize: 1
+      MaximumBatchingWindowInSeconds: 0
+      Enabled: true
+
+  # ==========================================================
+  # HOLD EXPIRY SWEEPER LAMBDA
+  # ==========================================================
+
+  SweeperFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-${Env}-hold-expiry-sweeper'
+      Runtime: python3.12
+      Handler: app.lambda_handler
+      Role: !GetAtt WaitlistLambdaRole.Arn
+
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Sub '${ArtifactPrefix}/hold-expiry-sweeper.zip'
+
+      Layers:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-AuthDependenciesLayerArn'
+
+      MemorySize: 512
+      Timeout: 120
+
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref SweeperLogGroup
+
+      Environment:
+        Variables:
+          SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          WAITLIST_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
+          EVENT_BUS_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
+
+      VpcConfig:
+        SubnetIds:
+          !Split
+            - ','
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
+
+  # ==========================================================
+  # WAITLIST NOTIFICATION LAMBDA
+  # ==========================================================
+
+  NotificationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-${Env}-waitlist-notification'
+      Runtime: python3.12
+      Handler: app.lambda_handler
+      Role: !GetAtt WaitlistLambdaRole.Arn
+
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Sub '${ArtifactPrefix}/waitlist-notification.zip'
+
+      Layers:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-application-AuthDependenciesLayerArn'
+
+      MemorySize: 256
+      Timeout: 30
+
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref NotificationLogGroup
+
+      Environment:
+        Variables:
+          SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          SES_FROM_ADDRESS: 'kushalsingh99807@gmail.com'
+          FRONTEND_BASE_URL: !Ref FrontendBaseUrl
+
+      VpcConfig:
+        SubnetIds:
+          !Split
+            - ','
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
+
+  # ==========================================================
+  # EVENTBRIDGE RULE: WAITLIST OFFER CREATED
+  # ==========================================================
+
+  NotificationRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${ProjectName}-${Env}-waitlist-offer-notification'
+
+      EventBusName:
+        Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
+
+      EventPattern:
+        source:
+          - medislot.waitlist
+        detail-type:
+          - WaitlistOfferCreated
+
+      State: ENABLED
+
+      Targets:
+        - Id: WaitlistNotificationTarget
+          Arn: !GetAtt NotificationFunction.Arn
+
+  # ==========================================================
+  # PERMISSION FOR EVENTBRIDGE TO INVOKE NOTIFICATION LAMBDA
+  # ==========================================================
+
+  NotificationInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt NotificationFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt NotificationRule.Arn
+
+  # ==========================================================
+  # EVENTBRIDGE SCHEDULER ROLE
+  # ==========================================================
+
+  SweeperScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+
+      Policies:
+        - PolicyName: invoke-hold-expiry-sweeper
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt SweeperFunction.Arn
+
+  # ==========================================================
+  # HOLD EXPIRY SCHEDULE
+  # ==========================================================
+
+  HoldExpirySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${ProjectName}-${Env}-hold-expiry-every-minute'
+      Description: Sweep expired 15-minute waitlist offers
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+
+      Target:
+        Arn: !GetAtt SweeperFunction.Arn
+        RoleArn: !GetAtt SweeperScheduleRole.Arn
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+          MaximumEventAgeInSeconds: 3600
+
+# ==========================================================
+# OUTPUTS
+# ==========================================================
+
+Outputs:
+  PromotionFunctionArn:
+    Value: !GetAtt PromotionFunction.Arn
+
+  SweeperFunctionArn:
+    Value: !GetAtt SweeperFunction.Arn
+
+  NotificationFunctionArn:
+    Value: !GetAtt NotificationFunction.Arn

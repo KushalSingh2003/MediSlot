@@ -1,7 +1,7 @@
 
 from datetime import date, datetime
 from functools import wraps
-
+# just a comment to avoid flake8 error for unused import
 import requests
 
 from flask import (
@@ -90,11 +90,17 @@ def index():
     )
 
 
-@schedule_bp.route("/schedule/slots/<int:slot_id>/cancel", methods=["POST"])
+
+@schedule_bp.route(
+    "/schedule/slots/<int:slot_id>/cancel",
+    methods=["POST"]
+)
 @login_required
 def cancel_slot(slot_id):
 
-    selected_date = request.form.get("date") or date.today().isoformat()
+    selected_date = request.form.get(
+        "date"
+    ) or date.today().isoformat()
 
     try:
         response = APIClient.request(
@@ -105,36 +111,162 @@ def cancel_slot(slot_id):
         data = response.json()
 
         if response.status_code == 200 and data.get("success"):
-            appointments = data.get("appointments", {})
-            refunds = data.get("refunds", {})
 
-            message = data.get(
-                "message",
-                "Slot successfully cancelled."
+            # -----------------------------------------
+            # 1. SLOT INFORMATION
+            # -----------------------------------------
+
+            slot = data.get("slot", {})
+
+            flash(
+                data.get(
+                    "message",
+                    "Slot successfully cancelled."
+                ),
+                "success"
             )
 
-            flash(message, "success")
+            if slot:
+                flash(
+                    f"Slot {slot.get('slotId', slot_id)} "
+                    f"on {slot.get('date', selected_date)} "
+                    f"({slot.get('startTime', '')} - "
+                    f"{slot.get('endTime', '')}) "
+                    f"status: {slot.get('status', 'CLOSED')}.",
+                    "info"
+                )
+
+            # -----------------------------------------
+            # 2. CANCELLED APPOINTMENTS
+            # -----------------------------------------
+
+            appointments = data.get("appointments", {})
 
             cancelled_count = appointments.get("cancelled", 0)
-            if cancelled_count:
+
+            if cancelled_count > 0:
                 flash(
                     f"{cancelled_count} associated appointment(s) cancelled.",
                     "info"
                 )
 
-            refund_count = refunds.get("initiated", 0)
-            if refund_count:
+            # -----------------------------------------
+            # 3. REFUND INFORMATION
+            # -----------------------------------------
+
+            refunds = data.get("refunds", {})
+
+            refund_count = refunds.get("recorded", 0)
+
+            if refund_count > 0:
                 flash(
-                    f"{refund_count} refund(s) initiated.",
+                    f"{refund_count} full refund record(s) "
+                    f"created in the refund ledger.",
                     "info"
                 )
 
-        else:
-            message = data.get(
-                "message",
-                "Unable to cancel this slot."
+            if refunds.get("moneyTransferred") is False:
+                flash(
+                    "Refund records were created, but no money "
+                    "was transferred automatically.",
+                    "warning"
+                )
+
+            # -----------------------------------------
+            # 4. ACTIVE HOLDS RELEASED
+            # -----------------------------------------
+
+            holds = data.get("holds", {})
+
+            holds_released = holds.get("released", 0)
+
+            if holds_released > 0:
+                flash(
+                    f"{holds_released} active hold(s) released.",
+                    "info"
+                )
+
+            # -----------------------------------------
+            # 5. WAITLIST CLEANUP INFORMATION
+            # -----------------------------------------
+
+            waitlist_cleanup = data.get(
+                "waitlistCleanup", {}
             )
-            flash(message, "danger")
+
+            patients_released = waitlist_cleanup.get(
+                "patientsReleased", 0
+            )
+
+            entries_deleted = waitlist_cleanup.get(
+                "entriesDeleted", 0
+            )
+
+            counters_decremented = waitlist_cleanup.get(
+                "activeCountersDecremented", 0
+            )
+
+            offers_deleted = waitlist_cleanup.get(
+                "offersDeleted", 0
+            )
+
+            if patients_released > 0:
+                flash(
+                    f"{patients_released} waitlist patient(s) released.",
+                    "info"
+                )
+
+            if entries_deleted > 0:
+                flash(
+                    f"{entries_deleted} waitlist entr(y/ies) deleted.",
+                    "info"
+                )
+
+            if counters_decremented > 0:
+                flash(
+                    f"{counters_decremented} patient waitlist counter(s) updated.",
+                    "info"
+                )
+
+            if offers_deleted > 0:
+                flash(
+                    f"{offers_deleted} active hold offer(s) deleted.",
+                    "info"
+                )
+
+            # -----------------------------------------
+            # 6. CLEANUP STATUS
+            # -----------------------------------------
+
+            cleanup_complete = waitlist_cleanup.get(
+                "cleanupComplete", False
+            )
+
+            cleanup_pending = data.get(
+                "cleanupPending", not cleanup_complete
+            )
+
+            if cleanup_complete and not cleanup_pending:
+                flash(
+                    "Waitlist cleanup completed successfully.",
+                    "success"
+                )
+
+            else:
+                flash(
+                    "Slot cancellation was committed, but waitlist "
+                    "cleanup is pending. Reconciliation is required.",
+                    "warning"
+                )
+
+        else:
+            flash(
+                data.get(
+                    "message",
+                    "Unable to cancel this slot."
+                ),
+                "danger"
+            )
 
     except requests.RequestException:
         flash(
@@ -149,5 +281,9 @@ def cancel_slot(slot_id):
         )
 
     return redirect(
-        url_for("schedule.index", date=selected_date)
+        url_for(
+            "schedule.index",
+            date=selected_date
+        )
     )
+

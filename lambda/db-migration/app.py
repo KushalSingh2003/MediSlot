@@ -96,6 +96,28 @@ def lambda_handler(event, context):
                     raise
 
 
+        # Waitlist offer seat reservations: additive and safe for existing databases.
+        with connection.cursor() as cursor:
+            cursor.execute("""SELECT COUNT(*) AS n FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='appointment_slot'
+                AND column_name='held_count'""")
+            if cursor.fetchone()["n"] == 0:
+                cursor.execute("ALTER TABLE appointment_slot ADD COLUMN held_count INT NOT NULL DEFAULT 0 AFTER booked_count")
+
+        with connection.cursor() as cursor:
+            cursor.execute("""CREATE TABLE IF NOT EXISTS appointment_slot_holds (
+                offer_id VARCHAR(64) PRIMARY KEY,
+                slot_id BIGINT NOT NULL,
+                patient_id VARCHAR(36) NOT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+                expires_at DATETIME NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_slot_hold_status (slot_id, status),
+                INDEX idx_hold_expiry (status, expires_at),
+                CONSTRAINT fk_slot_hold_slot FOREIGN KEY (slot_id) REFERENCES appointment_slot(slot_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
+
         # Additive, idempotent upgrades for databases created before Milestone 4.
         with connection.cursor() as cursor:
             cursor.execute("""SELECT COUNT(*) AS n FROM information_schema.columns

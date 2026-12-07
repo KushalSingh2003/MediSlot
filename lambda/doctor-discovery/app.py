@@ -210,10 +210,11 @@ def slot_availability(cur, doctor_id, q):
             end_time AS endTime,
             capacity,
             booked_count AS bookedCount,
-            (capacity - booked_count) AS freeSeats,
+            held_count AS heldCount,
+            (capacity - booked_count - held_count) AS freeSeats,
             CASE
-                WHEN booked_count >= capacity THEN 'FULLY_BOOKED'
-                WHEN booked_count > 0 THEN 'PARTIALLY_BOOKED'
+                WHEN booked_count + held_count >= capacity THEN 'FULLY_BOOKED'
+                WHEN booked_count + held_count > 0 THEN 'PARTIALLY_BOOKED'
                 ELSE 'AVAILABLE'
             END AS availabilityStatus
             FROM appointment_slot

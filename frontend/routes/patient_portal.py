@@ -2,7 +2,7 @@
 from functools import wraps
 import requests
 import uuid
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from services.api_client import APIClient
 from datetime import date, datetime
 
@@ -38,10 +38,21 @@ def login():
         if not data.get("access_token") or not data.get("refresh_token"):
             flash("Invalid authentication response.", "danger")
             return render_template("patient_login.html")
+        # Preserve an action selected from a waitlist email while replacing
+        # any old/unauthenticated session data with the new login credentials.
+        pending_action = session.get("pending_waitlist_action")
         session.clear()
         session.update(access_token=data["access_token"], refresh_token=data["refresh_token"],
                        token_type=data.get("token_type", "Bearer"), expires_in=data.get("expires_in", 900), role="patient")
         session.permanent = True
+
+        if pending_action:
+            session["pending_waitlist_action"] = pending_action
+            return redirect(url_for(
+                "patient.resume_waitlist_offer",
+                offer_id=pending_action["offer_id"]
+            ))
+
         return redirect(url_for("patient.dashboard"))
     except (requests.RequestException, ValueError):
         current_app.logger.exception("Patient login failed")
@@ -137,7 +148,14 @@ def doctor_detail(doctor_id):
     if not doctor:
         flash("Doctor not found.", "danger")
         return redirect(url_for("patient.dashboard"))
-    return render_template("patient_doctor.html", doctor=doctor, slots=slots, from_date=from_date, to_date=to_date)
+    offers = []
+    try:
+        offers_response = APIClient.request("GET", "/patients/me/waitlist-offers")
+        if offers_response.status_code == 200:
+            offers = _response_data(offers_response).get("offers", [])
+    except requests.RequestException:
+        current_app.logger.exception("Could not load waitlist offers on doctor booking screen")
+    return render_template("patient_doctor.html", doctor=doctor, slots=slots, from_date=from_date, to_date=to_date, waitlist_offers=offers)
 def _response_data(api_response):
     try:
         data = api_response.json()
@@ -148,6 +166,64 @@ def _response_data(api_response):
 
 def _api_message(api_response, fallback):
     return _response_data(api_response).get("message", fallback)
+
+
+@patient_bp.route("/waitlist-offer/<offer_id>/confirm", methods=["GET"])
+def email_confirm_offer(offer_id):
+    """Stage confirmation from the email; do not mutate the offer on GET."""
+    session["pending_waitlist_action"] = {
+        "offer_id": offer_id,
+        "action": "accept",
+    }
+    if session.get("access_token") and session.get("role") == "patient":
+        return redirect(url_for("patient.resume_waitlist_offer", offer_id=offer_id))
+    return redirect(url_for("patient.login"))
+
+
+@patient_bp.route("/waitlist-offer/<offer_id>/decline", methods=["GET"])
+def email_decline_offer(offer_id):
+    """Stage decline from the email; do not mutate the offer on GET."""
+    session["pending_waitlist_action"] = {
+        "offer_id": offer_id,
+        "action": "decline",
+    }
+    if session.get("access_token") and session.get("role") == "patient":
+        return redirect(url_for("patient.resume_waitlist_offer", offer_id=offer_id))
+    return redirect(url_for("patient.login"))
+
+
+@patient_bp.route("/waitlist-offer/<offer_id>/continue", methods=["GET"])
+@patient_login_required
+def resume_waitlist_offer(offer_id):
+    """After login, show a page that POSTs the staged action to the API route."""
+    pending_action = session.get("pending_waitlist_action")
+    if not pending_action or pending_action.get("offer_id") != offer_id:
+        flash("This waitlist email action is no longer available. Please check your offers.", "warning")
+        return redirect(url_for("patient.dashboard"))
+
+    action = pending_action.get("action")
+    if action == "accept":
+        endpoint = url_for("patient.accept_waitlist_offer", offer_id=offer_id)
+        message = "Confirm this waitlist offer?"
+        button_label = "Confirm offer"
+    elif action == "decline":
+        endpoint = url_for("patient.decline_waitlist_offer", offer_id=offer_id)
+        message = "Decline this waitlist offer? The next eligible patient may then be notified."
+        button_label = "Decline offer"
+    else:
+        session.pop("pending_waitlist_action", None)
+        flash("Invalid waitlist email action.", "warning")
+        return redirect(url_for("patient.dashboard"))
+
+    # Remove the staged action before rendering so refreshing this page cannot
+    # replay it. The actual state change happens only through the POST form.
+    session.pop("pending_waitlist_action", None)
+    return render_template(
+        "patient_waitlist_offer_action.html",
+        message=message,
+        action_url=endpoint,
+        button_label=button_label,
+    )
 
 
 @patient_bp.route("/appointments/book/<int:slot_id>", methods=["GET", "POST"])
@@ -260,6 +336,75 @@ def book_appointment(slot_id):
                 idempotency_key=idempotency_key
             )
 
+
+
+@patient_bp.route("/waitlist-offers/data")
+@patient_login_required
+def waitlist_offers_data():
+    try:
+        result = APIClient.request("GET", "/patients/me/waitlist-offers")
+        if result.status_code == 200:
+            return jsonify(_response_data(result)), 200
+        return jsonify({"offers": []}), result.status_code
+    except requests.RequestException:
+        current_app.logger.exception("Could not refresh waitlist offers")
+        return jsonify({"offers": []}), 503
+
+
+@patient_bp.route("/waitlist-offers/<offer_id>/accept", methods=["POST"])
+@patient_login_required
+def accept_waitlist_offer(offer_id):
+    try:
+        result = APIClient.request("POST", f"/patients/me/waitlist-offers/{offer_id}/accept")
+        data = _response_data(result)
+        if result.status_code in (200, 201):
+            appointment_id = data.get("appointment_id")
+            flash("Waitlist offer accepted. Your appointment is confirmed.", "success")
+            if appointment_id:
+                return redirect(url_for("patient.appointment_detail", appointment_id=appointment_id))
+        elif result.status_code == 403:
+            flash(
+                "This offer belongs to another patient. "
+                "Please log in using the account that received this offer.",
+                "warning"
+            )
+        else:
+            flash(
+                _api_message(result, "This offer is no longer available."),
+                "warning"
+            )
+        
+    except requests.RequestException:
+        current_app.logger.exception("Could not accept waitlist offer")
+        flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
+    return redirect(request.referrer or url_for("patient.dashboard"))
+
+
+@patient_bp.route("/waitlist-offers/<offer_id>/decline", methods=["POST"])
+@patient_login_required
+def decline_waitlist_offer(offer_id):
+    try:
+        result = APIClient.request("POST", f"/patients/me/waitlist-offers/{offer_id}/decline")
+        if result.status_code == 200:
+            flash(
+                "Offer declined successfully. The next eligible patient will be notified.",
+                "success",
+            )
+        elif result.status_code == 403:
+            flash(
+                "This offer belongs to another patient. "
+                "Please log in using the account that received this offer.",
+                "warning"
+            )
+        else:
+            flash(
+                _api_message(result, "This offer is no longer available."),
+                "warning"
+            )
+    except requests.RequestException:
+        current_app.logger.exception("Could not decline waitlist offer")
+        flash("We could not confirm your response. Refresh the booking screen to check the offer status.", "warning")
+    return redirect(url_for("patient.dashboard"))
 
 
 @patient_bp.route("/appointments")
@@ -568,11 +713,19 @@ def waitlist_schedule(doctor_id):
         else:
             slots = slots_response.json().get("slots", [])
 
+        offers = []
+        try:
+            offers_response = APIClient.request("GET", "/patients/me/waitlist-offers")
+            if offers_response.status_code == 200:
+                offers = _response_data(offers_response).get("offers", [])
+        except requests.RequestException:
+            current_app.logger.exception("Could not load waitlist offers on waitlist schedule")
         return render_template(
             "patient_waitlist_schedule.html",
             doctor=doctor,
             slots=slots,
-            selected_date=selected_date
+            selected_date=selected_date,
+            waitlist_offers=offers
         )
 
     except requests.RequestException:

@@ -677,7 +677,28 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
-
+          - Sid: PublishBlackoutNotification
+            Effect: Allow
+            Action:
+            - sns:Publish
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+          - Sid: UnifiedWaitlistTableAccess
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:Query
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:ConditionCheckItem
+              - dynamodb:TransactWriteItems
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+              - !Sub
+                - '${TableArn}/index/*'
+                - TableArn:
+                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
   DoctorScheduleRole:
     Type: AWS::IAM::Role
     Metadata:
@@ -795,6 +816,12 @@ Resources:
         PolicyDocument:
           Version: '2012-10-17'
           Statement:
+          - Sid: PublishDoctorSlotCancellationNotification
+            Effect: Allow
+            Action:
+            - sns:Publish
+            Resource:
+            - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
           - Sid: Logs
             Effect: Allow
             Action:
@@ -818,6 +845,24 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+          - Sid: UnifiedWaitlistTableAccess
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:Query
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:ConditionCheckItem
+              - dynamodb:TransactWriteItems
+            Resource:
+              - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+              - !Sub
+                - '${TableArn}/index/*'
+                - TableArn:
+                    Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+
+         
 
   AppointmentOutcomeRole:
     Type: AWS::IAM::Role
@@ -1105,39 +1150,7 @@ Resources:
                   - dynamodb:UpdateItem
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
-
-              # 8. Manage patient waitlist
-              - Sid: ManagePatientWaitlist
-                Effect: Allow
-                Action:
-                  - dynamodb:Query
-                  - dynamodb:PutItem
-                  - dynamodb:GetItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:DeleteItem
-                  - dynamodb:ConditionCheckItem
-                  
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-                  - Fn::Sub:
-                      - '${WaitlistTableArn}/index/*'
-                      - WaitlistTableArn:
-                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-
-              # 9. Access patient waitlist counter table
-              - Sid: AccessPatientWaitlistCounterTable
-                Effect: Allow
-                Action:
-                  - dynamodb:GetItem
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:ConditionCheckItem
-                  
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
-
-              # 10. Access patient-slot uniqueness table
-              - Sid: AccessPatientSlotWaitlistTable
+              - Sid: UnifiedWaitlistTableAccess
                 Effect: Allow
                 Action:
                   - dynamodb:GetItem
@@ -1146,12 +1159,27 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:ConditionCheckItem
+                  - dynamodb:TransactWriteItems
                 Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
                   - !Sub
-                      - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
-                      - TableName:
-                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+                    - '${TableArn}/index/*'
+                    - TableArn:
+                        Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+             
+              - Sid: ReadAppointmentBookingLimit
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/appointments/max-booked-per-doctor'
+              - Sid: ReadWaitlistLimits
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/waitlist/max-active-per-patient'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Env}/waitlist/max-active-per-doctor'
 
   # ==========================================================================
   # Reschedule and Waitlist Lambda
@@ -1216,24 +1244,6 @@ Resources:
                   - secretsmanager:GetSecretValue
                 Resource:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
-
-              # 4. Read and manage patient waitlist entries
-              - Sid: WaitlistTableAccess
-                Effect: Allow
-                Action:
-                  - dynamodb:GetItem
-                  - dynamodb:Query
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:DeleteItem
-                  - dynamodb:ConditionCheckItem
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-                  - Fn::Sub:
-                      - '${WaitlistTableArn}/index/*'
-                      - WaitlistTableArn:
-                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistTableArn'
-
               # 5. Idempotency table access
               - Sid: ManageIdempotency
                 Effect: Allow
@@ -1261,31 +1271,7 @@ Resources:
                 Condition:
                   StringEquals:
                     cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
-
-              # 8. Access reschedule claims table
-              - Sid: AccessRescheduleClaimsTable
-                Effect: Allow
-                Action:
-                  - dynamodb:GetItem
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableArn'
-
-              # 9. Access patient waitlist counter table
-              - Sid: AccessPatientWaitlistCounterTable
-                Effect: Allow
-                Action:
-                  - dynamodb:GetItem
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:ConditionCheckItem
-                  
-                Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientWaitlistCounterTableArn'
-
-              # 10. Access patient-slot uniqueness table
-              - Sid: AccessPatientSlotWaitlistTable
+              - Sid: UnifiedWaitlistTableAccess
                 Effect: Allow
                 Action:
                   - dynamodb:GetItem
@@ -1294,12 +1280,15 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:ConditionCheckItem
+                  - dynamodb:TransactWriteItems
                 Resource:
-                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableArn'
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
                   - !Sub
-                      - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*'
-                      - TableName:
-                          Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-PatientSlotWaitlistTableName'
+                    - '${TableArn}/index/*'
+                    - TableArn:
+                        Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+
+             
 
 
 

@@ -676,8 +676,8 @@
                 </h2>
                 <div class="ap-line"></div>
                 <p class="ap-sub">
-                    View and manage your active waitlist registrations.
-                    <span class="ap-count">{{ waitlists|length }} active</span>
+                    View and manage your waitlist registrations.
+                    <span class="ap-count">{{ waitlists|length }} entries</span>
                 </p>
             </div>
 
@@ -789,33 +789,21 @@
 
                     <!-- Actions -->
                     <div class="wl-actions">
-                        {% if item.status == "WAITING" %}
-                            <form method="POST"
-                                  action="{{ url_for(
-                                      'patient.delete_waitlist',
-                                      waitlist_id=item.waitlist_id
-                                  ) }}"
-                                  onsubmit="return confirm(
-                                      'Are you sure you want to leave this waitlist?'
-                                  );">
+                        <form method="POST"
+                              action="{{ url_for(
+                                  'patient.delete_waitlist',
+                                  waitlist_id=item.waitlist_id
+                              ) }}"
+                              onsubmit="return confirm(
+                                  'Are you sure you want to remove this waitlist entry?'
+                              );">
 
-                                <button type="submit" class="wl-btn">
-                                    <i class="bi bi-x-circle"></i>
-                                    Remove from waitlist
-                                </button>
+                            <button type="submit" class="wl-btn">
+                                <i class="bi bi-trash"></i>
+                                Remove from waitlist
+                            </button>
 
-                            </form>
-                        {% elif item.status == "OFFERED" %}
-                            <p class="wl-note">
-                                <i class="bi bi-check-circle-fill"></i>
-                                Check your notifications to respond to this offer.
-                            </p>
-                        {% else %}
-                            <p class="wl-note">
-                                <i class="bi bi-info-circle-fill"></i>
-                                No action needed for this entry.
-                            </p>
-                        {% endif %}
+                        </form>
                     </div>
 
                 </article>

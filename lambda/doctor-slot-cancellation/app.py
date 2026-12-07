@@ -1,4 +1,3 @@
-
 import os
 import json
 import logging
@@ -7,8 +6,10 @@ import pymysql
 
 from datetime import date, datetime, time
 from decimal import Decimal
+from time import sleep
 from pymysql.cursors import DictCursor
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
+from boto3.dynamodb.conditions import Key
 
 
 # =========================================================
@@ -37,6 +38,22 @@ secrets_manager = boto3.client(
     "secretsmanager",
     region_name=AWS_REGION
 )
+
+
+# Unified DynamoDB waitlist table.
+dynamodb = boto3.resource("dynamodb", region_name=AWS_REGION)
+dynamodb_client = boto3.client("dynamodb", region_name=AWS_REGION)
+sns_client = boto3.client("sns", region_name=AWS_REGION)
+
+WAITLIST_TABLE_NAME = os.environ["WAITLIST_TABLE_NAME"]
+SNS_TOPIC_ARN = os.environ["SNS_TOPIC_ARN"]
+
+waitlist_table = dynamodb.Table(WAITLIST_TABLE_NAME)
+
+ACTIVE_WAITLIST_STATUSES = {"WAITING", "OFFERED"}
+ACTIVE_OFFER_STATUSES = {"ACTIVE", "ACCEPTING", "EXPIRING"}
+WAITLIST_CLEANUP_MAX_QUERY_PASSES = 6
+WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS = 3
 
 
 # =========================================================
@@ -181,19 +198,334 @@ def record_full_refund(cursor, appointment):
 
 
 # =========================================================
+# WAITLIST AND HOLD-OFFER CLEANUP
+# =========================================================
+
+def query_all_waitlist_entries(slot_id):
+    """Read every waitlist entry for a slot, including all query pages."""
+    entries = []
+    last_evaluated_key = None
+    slot_id = str(slot_id)
+
+    while True:
+        params = {
+            "IndexName": "slot-join-index",
+            "KeyConditionExpression": Key("GSI1PK").eq(f"SLOT#{slot_id}")
+        }
+
+        if last_evaluated_key:
+            params["ExclusiveStartKey"] = last_evaluated_key
+
+        result = waitlist_table.query(**params)
+        entries.extend(result.get("Items", []))
+        last_evaluated_key = result.get("LastEvaluatedKey")
+
+        if not last_evaluated_key:
+            break
+
+    return entries
+
+
+def delete_waitlist_entry_transactionally(entry):
+    """
+    Delete one unified waitlist entry and update its patient counters atomically.
+
+    One entry per transaction keeps each request well below DynamoDB's
+    100-action TransactWriteItems limit and makes retries idempotent:
+    the conditional waitlist delete prevents a second counter decrement.
+    """
+    patient_id = str(entry["patient_id"])
+    doctor_id = str(entry["doctor_id"])
+    status = str(entry.get("status", "")).upper()
+    entry_key = {
+        "PK": {"S": str(entry["PK"])},
+        "SK": {"S": str(entry["SK"])}
+    }
+
+    if status in ACTIVE_WAITLIST_STATUSES:
+        transact_items = [
+            {
+                "Delete": {
+                    "TableName": WAITLIST_TABLE_NAME,
+                    "Key": entry_key,
+                    "ConditionExpression": (
+                        "attribute_exists(PK) AND "
+                        "#status IN (:waiting, :offered)"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#status": "status"
+                    },
+                    "ExpressionAttributeValues": {
+                        ":waiting": {"S": "WAITING"},
+                        ":offered": {"S": "OFFERED"}
+                    }
+                }
+            },
+            {
+                "Update": {
+                    "TableName": WAITLIST_TABLE_NAME,
+                    "Key": {
+                        "PK": {"S": f"PATIENT#{patient_id}"},
+                        "SK": {"S": "META#WAITLIST_COUNTER"}
+                    },
+                    "UpdateExpression": (
+                        "SET #total = #total - :one, "
+                        "#by_doctor.#doctor = "
+                        "#by_doctor.#doctor - :one"
+                    ),
+                    "ConditionExpression": (
+                        "#total >= :one AND #by_doctor.#doctor >= :one"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#total": "total_active",
+                        "#by_doctor": "active_by_doctor",
+                        "#doctor": doctor_id
+                    },
+                    "ExpressionAttributeValues": {
+                        ":one": {"N": "1"}
+                    }
+                }
+            }
+        ]
+    else:
+        transact_items = [
+            {
+                "Delete": {
+                    "TableName": WAITLIST_TABLE_NAME,
+                    "Key": entry_key,
+                    "ConditionExpression": "attribute_exists(PK)"
+                }
+            }
+        ]
+
+    try:
+        dynamodb_client.transact_write_items(
+            TransactItems=transact_items
+        )
+        return status in ACTIVE_WAITLIST_STATUSES
+
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code")
+        if error_code != "TransactionCanceledException":
+            raise
+
+        current_entry = waitlist_table.get_item(
+            Key={
+                "PK": str(entry["PK"]),
+                "SK": str(entry["SK"])
+            },
+            ConsistentRead=True
+        ).get("Item")
+
+        if not current_entry:
+            # Another workflow already removed this entry and adjusted its
+            # counter in the same transaction.
+            return None
+
+        current_status = str(current_entry.get("status", "")).upper()
+        if (
+            status in ACTIVE_WAITLIST_STATUSES
+            and current_status not in ACTIVE_WAITLIST_STATUSES
+        ):
+            # A terminal entry is not counted. Remove it without decrementing
+            # the counter, which the other workflow has already adjusted.
+            try:
+                dynamodb_client.transact_write_items(
+                    TransactItems=[
+                        {
+                            "Delete": {
+                                "TableName": WAITLIST_TABLE_NAME,
+                                "Key": entry_key,
+                                "ConditionExpression": (
+                                    "attribute_exists(PK)"
+                                )
+                            }
+                        }
+                    ]
+                )
+                return False
+            except ClientError as retry_exc:
+                if retry_exc.response.get("Error", {}).get("Code") != \
+                        "TransactionCanceledException":
+                    raise
+
+                latest_entry = waitlist_table.get_item(
+                    Key={
+                        "PK": str(entry["PK"]),
+                        "SK": str(entry["SK"])
+                    },
+                    ConsistentRead=True
+                ).get("Item")
+
+                if not latest_entry:
+                    return None
+
+                raise
+
+        raise
+
+
+def cleanup_waitlist_for_slot(slot_id, request_id):
+    """
+    Remove all waitlist entries for the cancelled slot.
+
+    Each entry deletion and (when applicable) patient-counter decrement are
+    one DynamoDB transaction. The slot's offer metadata is part of the entry,
+    so deleting the entry also removes its DynamoDB offer state.
+    """
+    slot_id = str(slot_id)
+
+    logger.info(
+        "Starting waitlist cleanup. slot_id=%s request_id=%s",
+        slot_id,
+        request_id
+    )
+
+    entries_deleted = 0
+    active_counters_decremented = 0
+    offers_deleted = 0
+    released_patient_ids = set()
+    empty_confirmations = 0
+    query_passes = 0
+
+    while (
+        query_passes < WAITLIST_CLEANUP_MAX_QUERY_PASSES
+        and empty_confirmations < WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS
+    ):
+        query_passes += 1
+        entries = query_all_waitlist_entries(slot_id)
+
+        if not entries:
+            empty_confirmations += 1
+            if empty_confirmations < WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS:
+                sleep(0.5)
+            continue
+
+        empty_confirmations = 0
+
+        for entry in entries:
+            was_active = delete_waitlist_entry_transactionally(entry)
+
+            if was_active is None:
+                continue
+
+            entries_deleted += 1
+            released_patient_ids.add(str(entry["patient_id"]))
+
+            if was_active:
+                active_counters_decremented += 1
+                if (
+                    str(entry.get("status", "")).upper() == "OFFERED"
+                    and str(entry.get("offer_status", "")).upper()
+                    in ACTIVE_OFFER_STATUSES
+                ):
+                    offers_deleted += 1
+
+    cleanup_complete = (
+        empty_confirmations >= WAITLIST_CLEANUP_EMPTY_CONFIRMATIONS
+    )
+    if not cleanup_complete:
+        logger.warning(
+            "Waitlist cleanup did not reach repeated empty GSI queries. "
+            "Retry/reconciliation is required. slot_id=%s request_id=%s",
+            slot_id,
+            request_id
+        )
+
+    result = {
+        "patientsReleased": len(released_patient_ids),
+        "entriesDeleted": entries_deleted,
+        "activeCountersDecremented": active_counters_decremented,
+        "offersDeleted": offers_deleted,
+        "cleanupComplete": cleanup_complete
+    }
+
+    logger.info(
+        "Waitlist cleanup completed. slot_id=%s entries_deleted=%s "
+        "patients_released=%s offers_deleted=%s request_id=%s",
+        slot_id,
+        entries_deleted,
+        len(released_patient_ids),
+        offers_deleted,
+        request_id
+    )
+
+    return result
+
+
+def publish_slot_cancellation_notification(
+    doctor_id,
+    slot,
+    cancelled_count,
+    holds_released,
+    cleanup_complete,
+    request_id
+):
+    """Send an SNS email notification for a committed slot cancellation."""
+    message = "\n".join([
+        "A doctor cancelled an appointment slot in MediSlot.",
+        "",
+        f"Doctor ID: {doctor_id}",
+        f"Slot ID: {slot['slot_id']}",
+        f"Date: {slot['slot_date']}",
+        f"Start time: {slot['start_time']}",
+        f"End time: {slot['end_time']}",
+        f"Booked appointments cancelled: {cancelled_count}",
+        f"Active holds released: {holds_released}",
+        (
+            "Waitlist cleanup: complete"
+            if cleanup_complete
+            else "Waitlist cleanup: pending"
+        ),
+        f"Request ID: {request_id}"
+    ])
+
+    try:
+        result = sns_client.publish(
+            TopicArn=SNS_TOPIC_ARN,
+            Subject="MediSlot doctor slot cancellation",
+            Message=message
+        )
+        logger.info(
+            "Slot cancellation email published to SNS. slot_id=%s "
+            "message_id=%s request_id=%s",
+            slot["slot_id"],
+            result.get("MessageId"),
+            request_id
+        )
+        return {
+            "status": "SENT",
+            "messageId": result.get("MessageId")
+        }
+
+    except (BotoCoreError, ClientError):
+        logger.exception(
+            "Could not publish slot cancellation email. slot_id=%s "
+            "request_id=%s",
+            slot["slot_id"],
+            request_id
+        )
+        return {"status": "FAILED"}
+
+
+# =========================================================
 # CANCEL SLOT
 # =========================================================
 
-def cancel_doctor_slot(doctor_id, slot_id):
+def cancel_doctor_slot(doctor_id, slot_id, request_id):
+    """
+    Cancel a doctor's slot and booked appointments in one MySQL transaction.
+    Release SQL holds in that same transaction, then clean DynamoDB waitlist
+    data. If DynamoDB cleanup fails, the slot remains CLOSED and the response
+    reports cleanupPending so the operation can safely be retried.
+    """
 
     connection = None
 
     try:
-
         connection = get_db_connection()
 
         with connection.cursor() as cursor:
-
             # ---------------------------------------------
             # STEP 1: START TRANSACTION
             # ---------------------------------------------
@@ -214,7 +546,8 @@ def cancel_doctor_slot(doctor_id, slot_id):
                     end_time,
                     status,
                     capacity,
-                    booked_count
+                    booked_count,
+                    held_count
                 FROM appointment_slot
                 WHERE slot_id = %s
                   AND doctor_id = %s
@@ -226,31 +559,21 @@ def cancel_doctor_slot(doctor_id, slot_id):
             slot = cursor.fetchone()
 
             if not slot:
-
                 connection.rollback()
-
                 return {
                     "success": False,
                     "statusCode": 404,
                     "message": "Slot not found for this doctor."
                 }
 
-            # ---------------------------------------------
-            # STEP 3: CHECK SLOT STATUS
-            # ---------------------------------------------
+            was_already_closed = str(slot["status"]).upper() == "CLOSED"
 
-            if slot["status"] == "CLOSED":
-
-                connection.rollback()
-
-                return {
-                    "success": False,
-                    "statusCode": 409,
-                    "message": "This slot is already closed."
-                }
+            # Do not return early for an already-closed slot. A previous
+            # attempt may have closed MySQL successfully but failed during
+            # DynamoDB cleanup. Continuing makes the operation retryable.
 
             # ---------------------------------------------
-            # STEP 4: LOCK BOOKED APPOINTMENTS
+            # STEP 3: LOCK BOOKED APPOINTMENTS
             # ---------------------------------------------
 
             cursor.execute(
@@ -272,27 +595,28 @@ def cancel_doctor_slot(doctor_id, slot_id):
             booked_appointments = cursor.fetchall()
 
             # ---------------------------------------------
-            # STEP 5: CLOSE THE SLOT
+            # STEP 4: CLOSE THE SLOT
             # ---------------------------------------------
 
             cursor.execute(
                 """
                 UPDATE appointment_slot
-                SET status = 'CLOSED'
+                SET status = 'CLOSED',
+                    version = version + 1
                 WHERE slot_id = %s
                   AND doctor_id = %s
+                  AND status <> 'CLOSED'
                 """,
                 (slot_id, doctor_id)
             )
 
             # ---------------------------------------------
-            # STEP 6: CANCEL BOOKED APPOINTMENTS
+            # STEP 5: CANCEL BOOKED APPOINTMENTS
             # ---------------------------------------------
 
             cancelled_count = 0
 
             if booked_appointments:
-
                 cursor.execute(
                     """
                     UPDATE appointments
@@ -305,12 +629,12 @@ def cancel_doctor_slot(doctor_id, slot_id):
 
                 cancelled_count = cursor.rowcount
 
-            refund_results = []
-
             if cancelled_count != len(booked_appointments):
                 raise RuntimeError(
                     "Not all booked appointments were cancelled."
                 )
+
+            refund_results = []
 
             for appointment in booked_appointments:
                 refund_results.append(
@@ -318,38 +642,141 @@ def cancel_doctor_slot(doctor_id, slot_id):
                 )
 
             # ---------------------------------------------
-            # STEP 7: COMMIT TRANSACTION
+            # STEP 6: RELEASE ACTIVE SQL HOLDS
+            # ---------------------------------------------
+
+            cursor.execute(
+                """
+                SELECT offer_id
+                FROM appointment_slot_holds
+                WHERE slot_id = %s
+                  AND status = 'ACTIVE'
+                FOR UPDATE
+                """,
+                (slot_id,)
+            )
+
+            active_holds = cursor.fetchall()
+            holds_released = len(active_holds)
+
+            if holds_released:
+                cursor.execute(
+                    """
+                    UPDATE appointment_slot_holds
+                    SET status = 'RELEASED'
+                    WHERE slot_id = %s
+                      AND status = 'ACTIVE'
+                    """,
+                    (slot_id,)
+                )
+
+                if cursor.rowcount != holds_released:
+                    raise RuntimeError(
+                        "Not all active slot holds could be released."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE appointment_slot
+                    SET held_count = held_count - %s,
+                        version = version + 1
+                    WHERE slot_id = %s
+                      AND held_count >= %s
+                    """,
+                    (holds_released, slot_id, holds_released)
+                )
+
+                if cursor.rowcount != 1:
+                    raise RuntimeError(
+                        "Active holds were released but held_count "
+                        "could not be reconciled."
+                    )
+
+            # ---------------------------------------------
+            # STEP 7: COMMIT MYSQL TRANSACTION
             # ---------------------------------------------
 
             connection.commit()
 
             logger.info(
-                "Slot cancellation committed. doctor_id=%s "
-                "slot_id=%s cancelled_appointments=%s",
+                "MySQL slot cancellation committed. doctor_id=%s "
+                "slot_id=%s cancelled_appointments=%s holds_released=%s "
+                "request_id=%s",
                 doctor_id,
                 slot_id,
-                cancelled_count
+                cancelled_count,
+                holds_released,
+                request_id
             )
 
-        refund_recorded = len(refund_results)
+        # ---------------------------------------------
+        # STEP 8: CLEAN DYNAMODB WAITLIST AND OFFERS
+        # ---------------------------------------------
 
-        # ---------------------------------------------
-        # STEP 8: BUILD RESPONSE
-        # ---------------------------------------------
+        try:
+            waitlist_cleanup = cleanup_waitlist_for_slot(
+                slot_id,
+                request_id
+            )
+
+        except Exception:
+            # MySQL is already committed. Do not pretend it rolled back.
+            # Keep the slot CLOSED and report that DynamoDB cleanup needs
+            # a retry/reconciliation.
+            logger.exception(
+                "Slot is CLOSED but DynamoDB waitlist cleanup failed. "
+                "Cleanup must be retried. doctor_id=%s slot_id=%s "
+                "request_id=%s",
+                doctor_id,
+                slot_id,
+                request_id
+            )
+
+            waitlist_cleanup = {
+                "patientsReleased": 0,
+                "entriesDeleted": 0,
+                "activeCountersDecremented": 0,
+                "offersDeleted": 0,
+                "cleanupComplete": False
+            }
+
+        refund_recorded = len(refund_results)
+        cleanup_complete = waitlist_cleanup["cleanupComplete"]
+        notification = publish_slot_cancellation_notification(
+            doctor_id,
+            slot,
+            cancelled_count,
+            holds_released,
+            cleanup_complete,
+            request_id
+        )
+
+        if cleanup_complete:
+            message = (
+                "Slot cancelled successfully. Booked appointments were "
+                "cancelled, full refund entries were recorded, active holds "
+                "were released, and waitlist patients were removed. "
+                "No payment transfer was made."
+            )
+        else:
+            message = (
+                "Slot was cancelled and MySQL changes were committed, "
+                "but waitlist cleanup is pending. Retry/reconciliation is "
+                "required. No payment transfer was made."
+            )
 
         return {
             "success": True,
             "statusCode": 200,
-            "message": (
-                "Slot cancelled and full refund entries recorded. "
-                "No payment transfer was made."
-            ),
+            "message": message,
+            "cleanupPending": not cleanup_complete,
             "slot": {
                 "slotId": slot["slot_id"],
                 "date": slot["slot_date"],
                 "startTime": slot["start_time"],
                 "endTime": slot["end_time"],
-                "status": "CLOSED"
+                "status": "CLOSED",
+                "wasAlreadyClosed": was_already_closed
             },
             "appointments": {
                 "cancelled": cancelled_count
@@ -359,18 +786,20 @@ def cancel_doctor_slot(doctor_id, slot_id):
                 "recorded": refund_recorded,
                 "moneyTransferred": False,
                 "details": refund_results
-            }
+            },
+            "holds": {
+                "released": holds_released
+            },
+            "waitlistCleanup": waitlist_cleanup,
+            "notification": notification
         }
 
     except Exception:
-
         if connection:
             connection.rollback()
-
         raise
 
     finally:
-
         if connection:
             connection.close()
 
@@ -498,7 +927,8 @@ def lambda_handler(event, context):
 
         result = cancel_doctor_slot(
             doctor_id,
-            slot_id
+            slot_id,
+            request_id
         )
 
         status_code = result.pop("statusCode")

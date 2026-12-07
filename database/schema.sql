@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS appointment_slot (
     hold_expires_at DATETIME NULL,
     capacity INT NOT NULL DEFAULT 1,
     booked_count INT NOT NULL DEFAULT 0,
+    held_count INT NOT NULL DEFAULT 0,
     version BIGINT UNSIGNED NOT NULL DEFAULT 0,
 
     CONSTRAINT fk_slot_doctor
@@ -270,12 +271,27 @@ CREATE TABLE IF NOT EXISTS appointment_slot (
             capacity > 0
             AND booked_count >= 0
             AND booked_count <= capacity
+            AND held_count >= 0
+            AND booked_count + held_count <= capacity
         ),
 
     UNIQUE (doctor_id, slot_date, start_time, end_time),
 
     INDEX idx_slot_availability
         (doctor_id, slot_date, status)  
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS appointment_slot_holds (
+    offer_id VARCHAR(64) PRIMARY KEY,
+    slot_id BIGINT NOT NULL,
+    patient_id VARCHAR(36) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    expires_at DATETIME NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_slot_hold_status (slot_id, status),
+    INDEX idx_hold_expiry (status, expires_at),
+    CONSTRAINT fk_slot_hold_slot FOREIGN KEY (slot_id) REFERENCES appointment_slot(slot_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS appointments (
