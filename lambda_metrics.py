@@ -4,6 +4,7 @@ import os
 import boto3
 import pymysql
 from botocore.exceptions import BotoCoreError, ClientError
+# just a temporary fix to avoid circular import issues, will be refactored later
 
 
 logger = logging.getLogger(__name__)
