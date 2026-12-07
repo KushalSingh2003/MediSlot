@@ -2,8 +2,9 @@ import os
 import json
 import logging
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import boto3
 import pymysql
@@ -41,6 +42,8 @@ ALLOWED_STATUSES = {
 }
 
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Kolkata"))
+OUTCOME_GRACE_MINUTES = 30
 
 ssm = boto3.client("ssm", region_name=AWS_REGION)
 secrets_manager = boto3.client("secretsmanager", region_name=AWS_REGION)
@@ -293,8 +296,21 @@ def get_doctor_appointments(doctor_id, filters):
             rows = cursor.fetchall()
 
         appointments = []
+        now = datetime.now(TIMEZONE)
 
         for row in rows:
+            slot_end = (
+                datetime.combine(
+                    row["slot_date"],
+                    datetime.min.time(),
+                    tzinfo=TIMEZONE,
+                )
+                + row["end_time"]
+            )
+            can_record_outcome = (
+                row["appointment_status"] == "BOOKED"
+                and now >= slot_end + timedelta(minutes=OUTCOME_GRACE_MINUTES)
+            )
 
             appointments.append({
                 "appointmentId": row["appointment_id"],
@@ -315,7 +331,8 @@ def get_doctor_appointments(doctor_id, filters):
                     "startTime": row["start_time"],
                     "endTime": row["end_time"]
                 },
-                "status": row["appointment_status"]
+                "status": row["appointment_status"],
+                "canRecordOutcome": can_record_outcome,
             })
 
         logger.info(

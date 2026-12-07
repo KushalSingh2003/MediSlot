@@ -7,6 +7,7 @@ from functools import lru_cache
 import boto3
 import pymysql
 from boto3.dynamodb.conditions import Key
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -301,6 +302,10 @@ def process_offer(offer, now):
         connection.commit()
 
         logger.info("%s RDS transaction committed", tag)
+        if hold_rows == 1:
+            utilization = slot_utilisation_metric(connection, int(slot_id))
+            if utilization:
+                emit_metrics([utilization])
 
     except Exception:
         connection.rollback()
@@ -433,6 +438,7 @@ def process_offer(offer, now):
             f"Could not clean up expired waitlist offer {offer_id}"
         ) from exc
 
+    emit_metrics([metric_datum("OffersExpired")])
     return True
 
 

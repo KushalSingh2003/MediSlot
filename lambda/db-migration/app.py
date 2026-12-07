@@ -118,6 +118,15 @@ def lambda_handler(event, context):
                 CONSTRAINT fk_slot_hold_slot FOREIGN KEY (slot_id) REFERENCES appointment_slot(slot_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
 
+        with connection.cursor() as cursor:
+            cursor.execute("""SELECT COUNT(*) AS n FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='appointments'
+                AND column_name='hidden_from_patient'""")
+            if cursor.fetchone()["n"] == 0:
+                cursor.execute("""ALTER TABLE appointments
+                    ADD COLUMN hidden_from_patient BOOLEAN NOT NULL DEFAULT FALSE
+                    AFTER status""")
+
         # Additive, idempotent upgrades for databases created before Milestone 4.
         with connection.cursor() as cursor:
             cursor.execute("""SELECT COUNT(*) AS n FROM information_schema.columns

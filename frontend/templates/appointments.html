@@ -885,6 +885,44 @@
         }
         td:last-child { border-radius: 0 14px 14px 0; }
 
+        .outcome-form {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            min-width: 135px;
+        }
+        .outcome-form select,
+        .outcome-form button {
+            width: 100%;
+            padding: 8px 10px;
+            border: 1px solid var(--theme-beige);
+            border-radius: 9px;
+            font: inherit;
+        }
+        .outcome-form select {
+            color: var(--theme-charcoal);
+            background: #FFFDF9;
+        }
+        .outcome-form button {
+            border-color: var(--theme-blue);
+            color: #fff;
+            background: var(--theme-blue);
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .outcome-form select:disabled,
+        .outcome-form button:disabled {
+            cursor: not-allowed;
+            opacity: .55;
+        }
+        .outcome-hint {
+            display: block;
+            margin-top: 6px;
+            color: #6b6255;
+            font-size: 11px;
+            line-height: 1.4;
+        }
+
         /* patient cell */
         .patient { display: flex; align-items: center; gap: 12px; }
         .avatar {
@@ -1661,6 +1699,7 @@
                             <thead>
 
                                 <tr>
+                                    <th>Outcome</th>
                                     <th>Patient</th>
                                     <th>Appointment Date</th>
                                     <th>Time</th>
@@ -1679,6 +1718,35 @@
                                     {% set pname = appointment.get('patient', {}).get('name', 'N/A') %}
 
                                     <tr style="--i: {{ loop.index0 }};">
+
+                                        <!-- Outcome -->
+                                        <td>
+                                            {% if status == 'BOOKED' %}
+                                                <form method="post"
+                                                      action="{{ url_for('appointments.record_outcome', appointment_id=appointment.get('appointmentId')) }}"
+                                                      class="outcome-form">
+                                                    <select name="outcome"
+                                                            aria-label="Appointment outcome"
+                                                            required
+                                                            {% if not appointment.get('canRecordOutcome') %}disabled{% endif %}>
+                                                        <option value="" selected disabled>Choose outcome</option>
+                                                        <option value="COMPLETED">Completed</option>
+                                                        <option value="NO_SHOW">No show</option>
+                                                    </select>
+                                                    <button type="submit"
+                                                            {% if not appointment.get('canRecordOutcome') %}disabled{% endif %}>
+                                                        Save
+                                                    </button>
+                                                </form>
+                                                {% if not appointment.get('canRecordOutcome') %}
+                                                    <small class="outcome-hint">
+                                                        Available 30 minutes after slot end.
+                                                    </small>
+                                                {% endif %}
+                                            {% else %}
+                                                <span class="outcome-hint">—</span>
+                                            {% endif %}
+                                        </td>
 
                                         <!-- Patient -->
                                         <td>

@@ -567,6 +567,21 @@
         color: var(--cp-beige);
         box-shadow: 0 10px 20px rgba(30, 30, 28, .3);
     }
+    .appt-actions form {
+        display: flex;
+        flex: 1 1 130px;
+    }
+    .appt-btn.btn-hide {
+        width: 100%;
+        background: transparent;
+        color: #8d2f2f;
+        border: 2px solid #8d2f2f;
+        cursor: pointer;
+    }
+    .appt-btn.btn-hide:hover {
+        background: #8d2f2f;
+        color: #fff;
+    }
 
     /* ---------- Empty state ---------- */
     .appt-empty {
@@ -745,6 +760,14 @@
                 <i class="bi bi-calendar-event"></i> Reschedule
             </a>
             {% endif %}
+
+            <form method="post"
+                  action="{{ url_for('patient.hide_appointment', appointment_id=appointment.appointment_id) }}"
+                  onsubmit="return confirm('Remove this appointment from your list? This will not cancel it or free its slot.');">
+                <button class="appt-btn btn-hide" type="submit">
+                    <i class="bi bi-eye-slash"></i> Remove from list
+                </button>
+            </form>
         </div>
     </article>
 {% else %}

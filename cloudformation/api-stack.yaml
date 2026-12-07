@@ -163,6 +163,13 @@ Resources:
       ParentId: !Ref PatientAppointmentIdResource
       PathPart: reschedule
 
+  PatientAppointmentHideResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref PatientAppointmentIdResource
+      PathPart: hide
+
   # /patients/me/waitlist-offers and patient-scoped actions
   PatientWaitlistOffersResource:
     Type: AWS::ApiGateway::Resource
@@ -1105,6 +1112,24 @@ Resources:
               Fn::ImportValue:
                 Fn::Sub: '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
 
+  PatientAppointmentHidePostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref PatientAppointmentHideResource
+      HttpMethod: POST
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+          - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+          - LambdaArn:
+              Fn::ImportValue:
+                Fn::Sub: '${ProjectName}-${Env}-application-PatientAppointmentsFunctionArn'
+
   PatientWaitlistOffersGetMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -1530,6 +1555,7 @@ Resources:
     - PatientAppointmentsGetMethod
     - PatientAppointmentGetMethod
     - PatientAppointmentDeleteMethod
+    - PatientAppointmentHidePostMethod
     - PatientRefundsGetMethod
     - PatientAppointmentReschedulePostMethod
     - PatientWaitlistsGetMethod
@@ -1546,6 +1572,27 @@ Resources:
       DeploymentId: !Ref ApiDeployment
       StageName: !Ref Env
       Description: !Sub 'MediSlot ${Env} stage'
+
+  ApiGateway5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-api-gateway-5xx'
+      AlarmDescription: Five or more API Gateway server errors occurred in five minutes.
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${ProjectName}-${Env}-api'
+        - Name: Stage
+          Value: !Ref Env
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
 
 Outputs:
   ApiId:

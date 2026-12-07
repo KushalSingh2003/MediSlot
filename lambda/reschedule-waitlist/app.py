@@ -12,6 +12,7 @@ from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import BotoCoreError, ClientError
 from pymysql.err import MySQLError
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 
 # ---------------------------------------------------------------------------
@@ -757,6 +758,11 @@ def compensate_new_slot(connection, new_slot_id, execution_id, request_id):
                 raise RuntimeError("Compensation update did not affect one row")
 
         connection.commit()
+        metrics = [metric_datum("ReschedulesCompensated")]
+        utilization = slot_utilisation_metric(connection, new_slot_id)
+        if utilization:
+            metrics.append(utilization)
+        emit_metrics(metrics)
         update_saga_claim(
             execution_id, "COMPENSATED", request_id,
             {"compensated_at": datetime.now(timezone.utc).isoformat()}
@@ -1114,6 +1120,15 @@ def handle_reschedule(event, connection, patient_id, request_id):
             request_id,
         )
         database_committed = True
+        metrics = [metric_datum("ReschedulesSucceeded")]
+        for changed_slot_id in (old_slot_id, new_slot_id):
+            utilization = slot_utilisation_metric(
+                connection,
+                changed_slot_id,
+            )
+            if utilization:
+                metrics.append(utilization)
+        emit_metrics(metrics)
 
         update_saga_claim(
             execution_id,

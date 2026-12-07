@@ -10,6 +10,7 @@ from time import sleep
 from pymysql.cursors import DictCursor
 from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Key
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 
 # =========================================================
@@ -493,6 +494,7 @@ def publish_slot_cancellation_notification(
             result.get("MessageId"),
             request_id
         )
+        emit_metrics([metric_datum("NotificationsDispatched")])
         return {
             "status": "SENT",
             "messageId": result.get("MessageId")
@@ -708,6 +710,28 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
                 holds_released,
                 request_id
             )
+
+        metrics = []
+        if cancelled_count:
+            metrics.append(metric_datum(
+                "CancellationsByTier",
+                cancelled_count,
+                dimensions={"Tier": "FULL"},
+            ))
+        refund_total = sum(
+            (Decimal(str(refund["refundAmount"])) for refund in refund_results),
+            Decimal("0"),
+        )
+        if refund_total:
+            metrics.append(metric_datum(
+                "RefundAmountTotal",
+                refund_total,
+                "None",
+            ))
+        utilization = slot_utilisation_metric(connection, slot_id)
+        if utilization:
+            metrics.append(utilization)
+        emit_metrics(metrics)
 
         # ---------------------------------------------
         # STEP 8: CLEAN DYNAMODB WAITLIST AND OFFERS

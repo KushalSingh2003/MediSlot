@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     patient_id        VARCHAR(36) NOT NULL,
     booking_reference CHAR(36) NULL,
     status            VARCHAR(30) NOT NULL DEFAULT 'BOOKED',
+    hidden_from_patient BOOLEAN NOT NULL DEFAULT FALSE,
     created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     reschedule_count  INT NOT NULL DEFAULT 0,

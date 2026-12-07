@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 import boto3
 import pymysql
 from botocore.exceptions import ClientError
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -311,6 +312,9 @@ def promote(slot_id, event_id):
 
             connection.commit()
             logger.info("RDS hold committed. OfferId=%s", offer_id)
+            utilization = slot_utilisation_metric(connection, int(slot_id))
+            if utilization:
+                emit_metrics([utilization])
 
             try:
                 logger.info("Updating waitlist entry to OFFERED")
@@ -414,6 +418,12 @@ def promote(slot_id, event_id):
 
                 connection.commit()
                 logger.info("RDS hold compensation completed")
+                utilization = slot_utilisation_metric(
+                    connection,
+                    int(slot_id),
+                )
+                if utilization:
+                    emit_metrics([utilization])
                 continue
 
             logger.info("Publishing WaitlistOfferCreated to EventBridge")
@@ -450,6 +460,7 @@ def promote(slot_id, event_id):
                 slot_id
             )
 
+            emit_metrics([metric_datum("WaitlistPromotions")])
             return True
 
         except Exception:

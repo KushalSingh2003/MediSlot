@@ -120,6 +120,45 @@ Resources:
       AutoMinorVersionUpgrade: true
       DeletionProtection: !If [ IsProd, true, false ]
 
+  DatabaseHighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-rds-cpu-high'
+      AlarmDescription: RDS CPU utilization stayed at or above 80% for 10 minutes.
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DatabaseLowStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-rds-low-free-storage'
+      AlarmDescription: RDS free storage dropped below 5 GiB.
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5368709120
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
   # ==========================================================================
   # DYNAMODB (on-demand, point-in-time recovery, TTL on attribute "ttl")
   # ==========================================================================

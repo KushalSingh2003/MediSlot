@@ -467,6 +467,36 @@ def appointment_detail(appointment_id):
 
 
 @patient_bp.route(
+    "/appointments/<int:appointment_id>/hide",
+    methods=["POST"],
+)
+@patient_login_required
+def hide_appointment(appointment_id):
+    try:
+        api_response = APIClient.request(
+            "POST",
+            f"/patients/me/appointments/{appointment_id}/hide",
+        )
+    except requests.RequestException:
+        current_app.logger.exception("Could not remove appointment from patient list")
+        flash(
+            "We couldn't confirm that the appointment was removed. Refresh your appointments to check.",
+            "warning",
+        )
+        return redirect(url_for("patient.appointments"))
+
+    if api_response.status_code == 200:
+        flash("Appointment removed from your list.", "success")
+    else:
+        flash(
+            _api_message(api_response, "Unable to remove appointment."),
+            "danger",
+        )
+
+    return redirect(url_for("patient.appointments"))
+
+
+@patient_bp.route(
     "/appointments/<int:appointment_id>/cancel",
     methods=["POST"],
 )

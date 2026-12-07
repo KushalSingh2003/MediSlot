@@ -683,6 +683,14 @@ Resources:
             - sns:Publish
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+          - Sid: PublishAppointmentMetrics
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
           - Sid: UnifiedWaitlistTableAccess
             Effect: Allow
             Action:
@@ -822,6 +830,14 @@ Resources:
             - sns:Publish
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+          - Sid: PublishAppointmentMetrics
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
           - Sid: Logs
             Effect: Allow
             Action:
@@ -910,6 +926,14 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+          - Sid: PublishAppointmentMetrics
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
 
   SlotTemplateAdminRole:
     Type: AWS::IAM::Role
@@ -1004,6 +1028,14 @@ Resources:
             - secretsmanager:GetSecretValue
             Resource:
             - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-DatabaseSecretArn'
+          - Sid: PublishAppointmentMetrics
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
   DoctorShiftsRole:
     Type: AWS::IAM::Role
     Metadata:

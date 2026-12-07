@@ -10,6 +10,7 @@ import pymysql
 from pymysql.cursors import DictCursor
 from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Key
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 
 
@@ -594,6 +595,7 @@ def publish_blackout_notification(
             result.get("MessageId"),
             request_id
         )
+        emit_metrics([metric_datum("NotificationsDispatched")])
         return {
             "status": "SENT",
             "messageId": result.get("MessageId")
@@ -947,6 +949,28 @@ def create_blackout(doctor_id, blackout_date, request_id):
 
         connection.commit()
         transaction_committed = True
+        metrics = []
+        if cancelled_count:
+            metrics.append(metric_datum(
+                "CancellationsByTier",
+                cancelled_count,
+                dimensions={"Tier": "FULL"},
+            ))
+        refund_total = sum(
+            (Decimal(str(refund["refundAmount"])) for refund in refund_results),
+            Decimal("0"),
+        )
+        if refund_total:
+            metrics.append(metric_datum(
+                "RefundAmountTotal",
+                refund_total,
+                "None",
+            ))
+        for slot_id in slot_ids:
+            utilization = slot_utilisation_metric(connection, slot_id)
+            if utilization:
+                metrics.append(utilization)
+        emit_metrics(metrics)
         notification = publish_blackout_notification(
             doctor_id,
             blackout_id,

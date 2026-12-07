@@ -527,6 +527,7 @@ import pymysql
 from botocore.exceptions import BotoCoreError, ClientError
 from pymysql.cursors import DictCursor
 from pymysql.err import OperationalError
+from lambda_metrics import emit_metrics, metric_datum
 
 
 # ---------------------------------------------------------
@@ -1164,6 +1165,7 @@ def insert_generated_slots(
     cursor,
     doctor_id,
     generated_slots,
+    inserted_slot_ids=None,
 ):
     inserted_count = 0
 
@@ -1199,6 +1201,8 @@ def insert_generated_slots(
 
         if cursor.rowcount == 1:
             inserted_count += 1
+            if inserted_slot_ids is not None:
+                inserted_slot_ids.append(cursor.lastrowid)
 
     logger.info(
         "Slot insertion completed. Doctor=%s "
@@ -1233,6 +1237,7 @@ def materialize_doctor_slots(
     doctor_deleted = 0
     doctor_processed_days = 0
     doctor_blackout_days = 0
+    inserted_slot_ids = []
 
     try:
 
@@ -1330,6 +1335,7 @@ def materialize_doctor_slots(
                     cursor,
                     doctor_id,
                     generated_slots,
+                    inserted_slot_ids,
                 )
 
                 doctor_inserted += inserted
@@ -1358,6 +1364,20 @@ def materialize_doctor_slots(
                 "Doctor=%s",
                 doctor_id,
             )
+
+        if inserted_slot_ids:
+            emit_metrics([
+                metric_datum(
+                    "SlotUtilisationPercent",
+                    0,
+                    "Percent",
+                    {
+                        "SlotId": slot_id,
+                        "DoctorId": doctor_id,
+                    },
+                )
+                for slot_id in inserted_slot_ids
+            ])
 
     except Exception:
 

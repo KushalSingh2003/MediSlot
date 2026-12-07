@@ -443,6 +443,17 @@ Resources:
           Condition:
             ArnEquals:
               aws:SourceArn: !GetAtt SlotSeatFreedRule.Arn
+        - Sid: AllowCloudWatchAlarmsToPublish
+          Effect: Allow
+          Principal:
+            Service: cloudwatch.amazonaws.com
+          Action: sns:Publish
+          Resource: !Ref AppointmentEventsTopic
+          Condition:
+            StringEquals:
+              aws:SourceAccount: !Ref AWS::AccountId
+            ArnLike:
+              aws:SourceArn: !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectName}-${Env}-*'
 
 Outputs:
   VpcId:

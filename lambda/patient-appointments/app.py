@@ -14,6 +14,7 @@ import pymysql
 from botocore.exceptions import BotoCoreError, ClientError
 from pymysql.cursors import DictCursor
 from boto3.dynamodb.conditions import Key
+from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
 
 logger = logging.getLogger()
@@ -981,6 +982,7 @@ def book_appointment(connection, patient_id, slot_id, key):
                                    slot_id, slot["version"], attempt + 1)
                     connection.rollback()
                     last_conflict = True
+                    emit_metrics([metric_datum("BookingConflictRetries")])
                     
                     if attempt + 1 < BOOKING_MAX_ATTEMPTS:
                         time.sleep(
@@ -1022,6 +1024,11 @@ def book_appointment(connection, patient_id, slot_id, key):
 
             connection.commit()
             logger.info("Booking committed. appointment_id=%s patient_id=%s", appointment_id, patient_id)
+            utilization = slot_utilisation_metric(connection, slot_id)
+            metrics = [metric_datum("AppointmentsBooked")]
+            if utilization:
+                metrics.append(utilization)
+            emit_metrics(metrics)
             return booking_response(connection, patient_id, key)
 
         except ApiError:
@@ -1133,6 +1140,7 @@ def handle_booking(event, patient_id, connection):
         return response(201, body)
 
     except SlotFullError:
+        emit_metrics([metric_datum("BookingsRejectedFull")])
         logger.info(
             "Booking redirected to waitlist. patient_id=%s slot_id=%s",
             patient_id,
@@ -1246,6 +1254,7 @@ def list_appointments(connection, patient_id):
             JOIN appointment_slot s ON s.slot_id = a.slot_id
             JOIN doctor d ON d.doctor_id = s.doctor_id
             WHERE a.patient_id = %s
+              AND a.hidden_from_patient = FALSE
             ORDER BY s.slot_date DESC, s.start_time DESC
             LIMIT 10
             """,
@@ -1278,6 +1287,7 @@ def get_appointment(connection, patient_id, appointment_id):
             JOIN appointment_slot s ON s.slot_id = a.slot_id
             WHERE a.appointment_id = %s
               AND a.patient_id = %s
+              AND a.hidden_from_patient = FALSE
             """,
             (appointment_id, patient_id),
         )
@@ -1288,6 +1298,58 @@ def get_appointment(connection, patient_id, appointment_id):
         raise ApiError(404, "Appointment not found")
 
     return response(200, {"appointment": appointment_body(row)})
+
+
+def hide_appointment(connection, patient_id, appointment_id):
+    logger.info(
+        "Hiding appointment from patient list. patient_id=%s appointment_id=%s",
+        patient_id,
+        appointment_id,
+    )
+
+    connection.begin()
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT hidden_from_patient
+                FROM appointments
+                WHERE appointment_id = %s
+                  AND patient_id = %s
+                FOR UPDATE
+                """,
+                (appointment_id, patient_id),
+            )
+            appointment = cursor.fetchone()
+
+            if not appointment:
+                raise ApiError(404, "Appointment not found")
+
+            if not appointment["hidden_from_patient"]:
+                cursor.execute(
+                    """
+                    UPDATE appointments
+                    SET hidden_from_patient = TRUE
+                    WHERE appointment_id = %s
+                      AND patient_id = %s
+                    """,
+                    (appointment_id, patient_id),
+                )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    return response(
+        200,
+        {
+            "message": "Appointment removed from your list",
+            "appointment_id": int(appointment_id),
+        },
+    )
 
 
 def cancel_appointment(connection, patient_id, appointment_id):
@@ -1470,6 +1532,20 @@ def cancel_appointment(connection, patient_id, appointment_id):
 
         connection.commit()
         logger.info("Cancellation committed. appointment_id=%s slot_id=%s", appointment_id, appointment["slot_id"])
+        metrics = [
+            metric_datum(
+                "CancellationsByTier",
+                dimensions={"Tier": tier},
+            ),
+            metric_datum("RefundAmountTotal", refund_amount, "None"),
+        ]
+        utilization = slot_utilisation_metric(
+            connection,
+            appointment["slot_id"],
+        )
+        if utilization:
+            metrics.append(utilization)
+        emit_metrics(metrics)
 
     except ApiError:
         connection.rollback()
@@ -2080,6 +2156,12 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         connection.rollback()
         raise
 
+    utilization = slot_utilisation_metric(connection, slot_id)
+    metrics = [metric_datum("AppointmentsBooked")]
+    if utilization:
+        metrics.append(utilization)
+    emit_metrics(metrics)
+
     # This removes the accepted patient's entry and every other waitlist
     # entry for the slot, decrementing each affected patient's counters.
     remove_all_waitlist_entries_for_slot(slot_id)
@@ -2239,6 +2321,10 @@ def decline_waitlist_offer(connection, patient_id, offer_id):
         connection.rollback()
         raise
 
+    utilization = slot_utilisation_metric(connection, slot_id)
+    if utilization:
+        emit_metrics([utilization])
+
     remove_active_waitlist_entry(entry, "ACTIVE")
 
     return response(
@@ -2270,6 +2356,7 @@ def lambda_handler(event, context):
         appointment_id = path_parameters.get("appointmentId")
         offer_id = path_parameters.get("offerId")
         resource_path = event.get("resource") or event.get("path") or event.get("rawPath") or ""
+        is_hide_request = resource_path.rstrip("/").endswith("/hide")
         logger.info("Request authorised. method=%s patient_id=%s appointment_id=%s request_id=%s",
                     method, patient_id, appointment_id, request_id)
 
@@ -2288,6 +2375,14 @@ def lambda_handler(event, context):
                     raise ApiError(404, "Unknown waitlist offer action")
             else:
                 raise ApiError(405, "Method not allowed for waitlist offers")
+        elif method == "POST" and is_hide_request:
+            if not appointment_id:
+                raise ApiError(400, "appointmentId path parameter is required")
+            result = hide_appointment(
+                connection,
+                patient_id,
+                int(appointment_id),
+            )
         elif method == "POST":
             result = handle_booking(event, patient_id, connection)
         elif method == "DELETE":
@@ -2316,7 +2411,11 @@ def lambda_handler(event, context):
 
                 # Dispatch pending outbox events immediately after a successful
         # write operation (booking, cancellation, or waitlist action).
-        if result["statusCode"] < 400 and method in ("POST", "DELETE"):
+        if (
+            result["statusCode"] < 400
+            and method in ("POST", "DELETE")
+            and not is_hide_request
+        ):
             logger.info(
                 "API operation successful. Starting immediate outbox dispatch. "
                 "method=%s request_id=%s",

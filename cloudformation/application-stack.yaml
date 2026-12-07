@@ -636,6 +636,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           SNS_TOPIC_ARN:
@@ -772,6 +773,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           SNS_TOPIC_ARN:
@@ -820,6 +822,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -908,6 +911,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
       VpcConfig:
         SubnetIds: !Split
           - ','
@@ -985,6 +989,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
 
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
@@ -1050,6 +1055,7 @@ Resources:
         Variables:
           ENV: !Ref Env
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
           # EventBridge
@@ -1209,6 +1215,376 @@ Resources:
     Properties:
       Roles:
       - !Ref FrontendEC2Role
+
+  BookingRejectedFullAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-booking-rejected-full'
+      AlarmDescription: Ten or more booking attempts were rejected because slots were full in five minutes.
+      Namespace: !Sub '${ProjectName}/${Env}/Appointments'
+      MetricName: BookingsRejectedFull
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  BookingConflictRetriesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-booking-conflict-retries'
+      AlarmDescription: Five or more optimistic booking conflicts occurred in five minutes.
+      Namespace: !Sub '${ProjectName}/${Env}/Appointments'
+      MetricName: BookingConflictRetries
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  ReschedulesCompensatedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-reschedules-compensated'
+      AlarmDescription: A reschedule required a compensation in the last five minutes.
+      Namespace: !Sub '${ProjectName}/${Env}/Appointments'
+      MetricName: ReschedulesCompensated
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  NoShowRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-no-show-rate-high'
+      AlarmDescription: Average no-show rate exceeded 50% for three consecutive hourly periods.
+      Namespace: !Sub '${ProjectName}/${Env}/Appointments'
+      MetricName: NoShowRate
+      Statistic: Average
+      Period: 3600
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 50
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  PatientAppointmentsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-patient-appointments-errors'
+      AlarmDescription: Patient appointment Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-patient-appointments'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  PatientAppointmentsThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-patient-appointments-throttles'
+      AlarmDescription: Patient appointment Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-patient-appointments'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  RescheduleWaitlistErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-reschedule-waitlist-errors'
+      AlarmDescription: Reschedule and waitlist Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-reschedule-waitlist'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  RescheduleWaitlistThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-reschedule-waitlist-throttles'
+      AlarmDescription: Reschedule and waitlist Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-reschedule-waitlist'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  AppointmentOutcomeErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-appointment-outcome-errors'
+      AlarmDescription: Appointment outcome Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-appointment-outcome'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  AppointmentOutcomeThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-appointment-outcome-throttles'
+      AlarmDescription: Appointment outcome Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-appointment-outcome'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorSlotCancellationErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-slot-cancellation-errors'
+      AlarmDescription: Doctor slot cancellation Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-slot-cancellation'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorSlotCancellationThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-slot-cancellation-throttles'
+      AlarmDescription: Doctor slot cancellation Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-slot-cancellation'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorBlackoutsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-blackouts-errors'
+      AlarmDescription: Doctor blackout Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-blackouts'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorBlackoutsThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-blackouts-throttles'
+      AlarmDescription: Doctor blackout Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-blackouts'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  SlotMaterializerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-slot-materializer-errors'
+      AlarmDescription: Slot materializer Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-slot-materializer'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  SlotMaterializerThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-slot-materializer-throttles'
+      AlarmDescription: Slot materializer Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-slot-materializer'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorAppointmentsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-appointments-errors'
+      AlarmDescription: Doctor appointments Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-appointments'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  DoctorAppointmentsThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-doctor-appointments-throttles'
+      AlarmDescription: Doctor appointments Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-doctor-appointments'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  FrontendEc2StatusCheckAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-frontend-ec2-status-check'
+      AlarmDescription: Frontend EC2 instance status checks are failing.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref FrontendEC2
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  FrontendEc2CpuHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-frontend-ec2-cpu-high'
+      AlarmDescription: Frontend EC2 CPU utilization stayed at or above 80% for ten minutes.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref FrontendEC2
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
 
 Outputs:
   RegisterFunctionArn:

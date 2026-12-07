@@ -97,3 +97,43 @@ def index():
         total_appointments=total_appointments,
         filters=filters
     )
+
+
+@appointments_bp.route(
+    "/appointments/<int:appointment_id>/outcome",
+    methods=["POST"],
+)
+@login_required
+def record_outcome(appointment_id):
+    outcome = request.form.get("outcome", "").strip().upper()
+    if outcome not in {"COMPLETED", "NO_SHOW"}:
+        flash("Choose either Completed or No show.", "danger")
+        return redirect(url_for("appointments.index"))
+
+    try:
+        api_response = APIClient.request(
+            "POST",
+            f"/doctors/me/appointments/{appointment_id}/outcome",
+            json={"outcome": outcome},
+        )
+    except requests.RequestException:
+        flash("Unable to connect to the MediSlot API.", "danger")
+        return redirect(url_for("appointments.index"))
+
+    try:
+        data = api_response.json()
+    except ValueError:
+        data = {}
+
+    message = (
+        data.get("message")
+        if isinstance(data, dict)
+        else None
+    )
+
+    if api_response.status_code == 200:
+        flash(message or "Appointment outcome recorded.", "success")
+    else:
+        flash(message or "Unable to update appointment outcome.", "danger")
+
+    return redirect(url_for("appointments.index"))

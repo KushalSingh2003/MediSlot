@@ -99,6 +99,14 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-promotion:*'
                   - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-hold-expiry-sweeper:*'
                   - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Env}-waitlist-notification:*'
+              - Sid: PublishAppointmentMetrics
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: !Sub '${ProjectName}/${Env}/Appointments'
 
               # SSM parameters
               - Effect: Allow
@@ -185,6 +193,7 @@ Resources:
       Environment:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           WAITLIST_TABLE_NAME:
            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           EVENT_BUS_NAME:
@@ -242,6 +251,7 @@ Resources:
       Environment:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           WAITLIST_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
           EVENT_BUS_NAME:
@@ -284,6 +294,7 @@ Resources:
       Environment:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
+          METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           SES_FROM_ADDRESS: 'kushalsingh99807@gmail.com'
           FRONTEND_BASE_URL: !Ref FrontendBaseUrl
 
@@ -376,6 +387,158 @@ Resources:
         RetryPolicy:
           MaximumRetryAttempts: 2
           MaximumEventAgeInSeconds: 3600
+
+  WaitlistPromotionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-waitlist-promotion-errors'
+      AlarmDescription: Waitlist promotion Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-promotion'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistPromotionThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-waitlist-promotion-throttles'
+      AlarmDescription: Waitlist promotion Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-promotion'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  HoldExpirySweeperErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-hold-expiry-sweeper-errors'
+      AlarmDescription: Hold expiry sweeper Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-hold-expiry-sweeper'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  HoldExpirySweeperThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-hold-expiry-sweeper-throttles'
+      AlarmDescription: Hold expiry sweeper Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-hold-expiry-sweeper'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistNotificationErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-waitlist-notification-errors'
+      AlarmDescription: Waitlist notification Lambda reported an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-notification'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistNotificationThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-lambda-waitlist-notification-throttles'
+      AlarmDescription: Waitlist notification Lambda was throttled.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-notification'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistPromotionDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq-not-empty'
+      AlarmDescription: Waitlist promotion messages reached the dead-letter queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-promotion-dlq'
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistPromotionQueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue-age-high'
+      AlarmDescription: The oldest waitlist promotion message has been waiting over five minutes.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub '${ProjectName}-${Env}-waitlist-promotion-queue'
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
 
 # ==========================================================
 # OUTPUTS

@@ -141,3 +141,13 @@ The data model now has `appointment_slot.held_count` and an `appointment_slot_ho
 The GitHub workflow packages and deploys these additions. Set the GitHub Actions variable `SES_FROM_ADDRESS` to a verified SES sender address to enable emails; if it is blank, the notification Lambda logs that email is disabled. Ensure the deployment region has SES out of sandbox / recipient verification as appropriate.
 
 **Important:** the existing API does not yet include an endpoint for a patient to accept an active offer. The offer lifecycle and expiry infrastructure are present, but do not treat the waitlist offer as a confirmed appointment until an authenticated accept-offer API is added. That API must atomically convert the RDS hold ledger from `ACTIVE` to `CONVERTED`, decrement `held_count`, increment `booked_count`, create the appointment, and conditionally transition the DynamoDB offer from `ACTIVE` to `ACCEPTED` with compensation/reconciliation for the cross-store boundary.
+
+### CloudWatch business metrics
+
+Business metrics are published under `${ProjectName}/${Env}/Appointments` (for example, `medislot/dev/Appointments`). Event metrics include `AppointmentsBooked`, `BookingsRejectedFull`, `BookingConflictRetries`, `ReschedulesSucceeded`, `ReschedulesCompensated`, `WaitlistPromotions`, `OffersExpired`, and `NotificationsDispatched`. `CancellationsByTier` is a count with a `Tier` dimension. `RefundAmountTotal` records refund values; use the CloudWatch `Sum` statistic to calculate the total.
+
+`SlotUtilisationPercent` is emitted per slot with `SlotId` and `DoctorId` dimensions, calculated as `(booked_count + held_count) / capacity * 100`; newly materialized and closed slots report 0%. `NoShowRate` emits 100 for `NO_SHOW` and 0 for `COMPLETED`, so the CloudWatch `Average` statistic over the desired period gives the percentage of recorded outcomes that were no-shows. Metric publication errors are logged and do not roll back appointment or waitlist operations.
+
+### CloudWatch alarms
+
+Alarm notifications use the existing appointment-events SNS topic and its email subscription. Business alarms cover at least 10 full-slot booking rejections or 5 booking conflicts in five minutes, any reschedule compensation in five minutes, and a no-show rate above 50% for three consecutive hourly periods. Resource alarms cover errors and throttles on the appointment, reschedule, outcome, cancellation, slot-materialization, and waitlist Lambdas; API Gateway 5xx errors; frontend EC2 status checks and CPU; an occupied waitlist dead-letter queue or promotion queue messages older than five minutes; RDS CPU at or above 80% for ten minutes; and RDS free storage below 5 GiB. Missing metric data is treated as non-breaching.

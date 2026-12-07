@@ -8,6 +8,7 @@ from urllib.parse import quote
 import boto3
 import pymysql
 from botocore.exceptions import ClientError, BotoCoreError
+from lambda_metrics import emit_metrics, metric_datum
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -426,6 +427,7 @@ def lambda_handler(event, context):
             response.get("MessageId"),
             detail.get("patientId")
         )
+        emit_metrics([metric_datum("NotificationsDispatched")])
 
         logger.info(
             "Notification Lambda completed successfully. RequestId=%s",
