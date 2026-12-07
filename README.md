@@ -148,6 +148,8 @@ Business metrics are published under `${ProjectName}/${Env}/Appointments` (for e
 
 `SlotUtilisationPercent` is emitted per slot with `SlotId` and `DoctorId` dimensions, calculated as `(booked_count + held_count) / capacity * 100`; newly materialized and closed slots report 0%. `NoShowRate` emits 100 for `NO_SHOW` and 0 for `COMPLETED`, so the CloudWatch `Average` statistic over the desired period gives the percentage of recorded outcomes that were no-shows. Metric publication errors are logged and do not roll back appointment or waitlist operations.
 
+VPC-attached metric publishers in private subnets use the CloudWatch Monitoring interface VPC endpoint (`com.amazonaws.${AWS::Region}.monitoring`); this keeps metric traffic private and avoids requiring a NAT or internet route. The endpoint is controlled by the network stack's `CreateInterfaceEndpoints` parameter and incurs standard interface endpoint charges.
+
 ### CloudWatch alarms
 
 Alarm notifications use the existing appointment-events SNS topic and its email subscription. Business alarms cover at least 10 full-slot booking rejections or 5 booking conflicts in five minutes, any reschedule compensation in five minutes, and a no-show rate above 50% for three consecutive hourly periods. Resource alarms cover errors and throttles on the appointment, reschedule, outcome, cancellation, slot-materialization, and waitlist Lambdas; API Gateway 5xx errors; frontend EC2 status checks and CPU; an occupied waitlist dead-letter queue or promotion queue messages older than five minutes; RDS CPU at or above 80% for ten minutes; and RDS free storage below 5 GiB. Missing metric data is treated as non-breaching.
