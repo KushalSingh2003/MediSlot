@@ -503,10 +503,25 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Upload Application Template to S3
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${LAMBDA_BUCKET:?LAMBDA_BUCKET is not set}"
+
+          TEMPLATE_KEY="cloudformation/application-stack-${DEPLOY_ENV}.yaml"
+
+          aws s3 cp cloudformation/application-stack.yaml \
+            "s3://${LAMBDA_BUCKET}/${TEMPLATE_KEY}" \
+            --region "$AWS_REGION"
+
+          echo "APPLICATION_TEMPLATE_URL=https://${LAMBDA_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${TEMPLATE_KEY}" >> "$GITHUB_ENV"
+
       - name: Validate Application Stack
         run: |
           aws cloudformation validate-template \
-            --template-body file://cloudformation/application-stack.yaml \
+            --template-url "$APPLICATION_TEMPLATE_URL" \
             --region "$AWS_REGION"
       - name: Verify Lambda Artifacts in S3
         shell: bash
@@ -564,6 +579,8 @@ jobs:
             "ProjectName=medislot" \
             "ArtifactBucket=${LAMBDA_BUCKET}" \
             "ArtifactPrefix=${ARTIFACT_PREFIX}" \
+            --s3-bucket "$LAMBDA_BUCKET" \
+            --s3-prefix cloudformation \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --region "$AWS_REGION"
