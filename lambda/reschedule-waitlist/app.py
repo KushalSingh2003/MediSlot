@@ -10,7 +10,14 @@ import boto3
 import pymysql
 from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectTimeoutError,
+    ConnectionClosedError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 from pymysql.err import MySQLError
 from lambda_metrics import emit_metrics, metric_datum, slot_utilisation_metric
 
@@ -296,6 +303,41 @@ def acquire_idempotency(key, request_id):
         if stored:
             return json.loads(stored)
 
+    if existing and existing.get("status") == "RETRYABLE":
+        now = datetime.now(timezone.utc)
+        try:
+            IDEMPOTENCY_TABLE.update_item(
+                Key={"idem_key": key},
+                UpdateExpression=(
+                    "SET #s = :in_progress, request_id = :request_id, "
+                    "updated_at = :updated, #ttl = :ttl "
+                    "REMOVE #error"
+                ),
+                ConditionExpression="#s = :retryable",
+                ExpressionAttributeNames={
+                    "#s": "status",
+                    "#ttl": "ttl",
+                    "#error": "error_code",
+                },
+                ExpressionAttributeValues={
+                    ":in_progress": "IN_PROGRESS",
+                    ":retryable": "RETRYABLE",
+                    ":request_id": request_id,
+                    ":updated": now.isoformat(),
+                    ":ttl": int(now.timestamp()) + IDEMPOTENCY_TTL_SECONDS,
+                },
+            )
+            logger.info("IDEMPOTENCY_RECLAIMED request_id=%s key=%s",
+                        request_id, key)
+            return None
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") \
+                    == "ConditionalCheckFailedException":
+                raise ConflictError(
+                    "This request is already being processed"
+                ) from exc
+            raise
+
     raise ConflictError("This request is already being processed or has failed")
 
 
@@ -310,6 +352,66 @@ def complete_idempotency(key, response_body, request_id):
         },
     )
     logger.info("IDEMPOTENCY_COMPLETED request_id=%s key=%s", request_id, key)
+
+
+RETRYABLE_DYNAMODB_ERROR_CODES = {
+    "InternalServerError",
+    "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
+    "ServiceUnavailable",
+    "ThrottlingException",
+}
+
+RETRYABLE_MYSQL_ERROR_CODES = {
+    1040,
+    1205,
+    1213,
+    2006,
+    2013,
+}
+
+
+def is_retryable_pre_write_error(exc):
+    if isinstance(exc, MySQLError):
+        error_code = exc.args[0] if exc.args else None
+        return error_code in RETRYABLE_MYSQL_ERROR_CODES
+
+    if isinstance(exc, ClientError):
+        error_code = exc.response.get("Error", {}).get("Code")
+        return error_code in RETRYABLE_DYNAMODB_ERROR_CODES
+
+    return isinstance(
+        exc,
+        (
+            ConnectTimeoutError,
+            ConnectionClosedError,
+            EndpointConnectionError,
+            ReadTimeoutError,
+        ),
+    )
+
+
+def mark_idempotency_retryable(key, error_code, request_id):
+    now = datetime.now(timezone.utc)
+    IDEMPOTENCY_TABLE.update_item(
+        Key={"idem_key": key},
+        UpdateExpression=(
+            "SET #s = :retryable, error_code = :error, "
+            "request_id = :request_id, updated_at = :updated, #ttl = :ttl"
+        ),
+        ConditionExpression="#s = :in_progress",
+        ExpressionAttributeNames={"#s": "status", "#ttl": "ttl"},
+        ExpressionAttributeValues={
+            ":retryable": "RETRYABLE",
+            ":in_progress": "IN_PROGRESS",
+            ":error": error_code[:100],
+            ":request_id": request_id,
+            ":updated": now.isoformat(),
+            ":ttl": int(now.timestamp()) + IDEMPOTENCY_TTL_SECONDS,
+        },
+    )
+    logger.info("IDEMPOTENCY_MARKED_RETRYABLE request_id=%s key=%s",
+                request_id, key)
 
 
 def fail_idempotency(key, error_code, request_id):
@@ -417,6 +519,7 @@ def release_patient_lock(connection, lock_name, request_id):
 def load_appointment_for_update(cursor, appointment_id, patient_id):
     logger.info("APPOINTMENT_LOOKUP appointment_id=%s patient_id=%s",
                 appointment_id, patient_id)
+    #locking the appointment row to avoid concurrent reschedule of the same appointment
     cursor.execute(
         """
         SELECT
@@ -447,7 +550,7 @@ def load_appointment_for_update(cursor, appointment_id, patient_id):
 
     if int(appointment["reschedule_count"]) >= MAX_RESCHEDULES:
         raise ConflictError("Maximum reschedule limit has been reached")
-
+    #query to combine the two queries to check the appointment start time and the remaining time before the appointment
     cursor.execute(
         """
         SELECT
@@ -458,6 +561,7 @@ def load_appointment_for_update(cursor, appointment_id, patient_id):
         (appointment["slot_id"],),
     )
     timing = cursor.fetchone()
+    # query to check the remaining time before the appointment
     cursor.execute(
         """
         SELECT
@@ -1052,6 +1156,7 @@ def handle_reschedule(event, connection, patient_id, request_id):
     new_slot_claimed = False
     database_committed = False
     saga_claim_created = False
+    reschedule_writes_started = False
     execution_id = str(uuid.uuid4())
     old_slot_id = None
     target_waitlist_entry = None
@@ -1070,6 +1175,7 @@ def handle_reschedule(event, connection, patient_id, request_id):
             )
             old_slot_id = int(appointment["slot_id"])
             new_slot = load_new_slot_for_update(cursor, new_slot_id)
+            #basic validation of the new slot to ensure it is different from the old slot, available, and has capacity
             validate_new_slot(appointment, new_slot)
 
             target_waitlist_entry = get_waitlist_entry_for_slot(
@@ -1087,7 +1193,8 @@ def handle_reschedule(event, connection, patient_id, request_id):
                         "The destination waitlist entry is not in a removable state"
                     )
         connection.rollback()  # Release read locks before the claim transaction.
-
+        # this function is used to check if the saga is
+        reschedule_writes_started = True
         create_saga_claim(
             execution_id,
             patient_id,
@@ -1232,7 +1339,15 @@ def handle_reschedule(event, connection, patient_id, request_id):
                                  "request_id=%s execution_id=%s",
                                  request_id, execution_id)
 
-        fail_idempotency(idem_key, type(exc).__name__, request_id)
+        if (
+            not reschedule_writes_started
+            and is_retryable_pre_write_error(exc)
+        ):
+            mark_idempotency_retryable(
+                idem_key, type(exc).__name__, request_id
+            )
+        else:
+            fail_idempotency(idem_key, type(exc).__name__, request_id)
 
         if isinstance(exc, (InvalidRequestError,)):
             return response(400, {"message": str(exc)})

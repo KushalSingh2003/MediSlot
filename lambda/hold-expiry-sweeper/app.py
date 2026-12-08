@@ -20,6 +20,7 @@ sm = boto3.client("secretsmanager")
 PREFIX = os.environ.get("SSM_PREFIX", "/medislot/dev").rstrip("/") + "/db"
 
 ddb = boto3.resource("dynamodb")
+dynamodb_client = boto3.client("dynamodb")
 events = boto3.client("events")
 
 waitlist = ddb.Table(os.environ["WAITLIST_TABLE_NAME"])
@@ -359,7 +360,7 @@ def process_offer(offer, now):
     )
 
     try:
-        ddb.meta.client.transact_write_items(
+        dynamodb_client.transact_write_items(
             TransactItems=[
                 {
                     "Delete": {

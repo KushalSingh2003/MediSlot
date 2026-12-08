@@ -374,7 +374,7 @@ def claim_idempotency(key, patient_id, fingerprint):
                 },
             )
             logger.info("Idempotency key re-claimed after earlier failure. key=%s", short_key(key))
-            return "CLAIMED", None
+            return "RECLAIMED", None
         except ClientError as exc:
             if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                 raise
@@ -1100,8 +1100,8 @@ def handle_booking(event, patient_id, connection):
         return replay_response(item)
 
     
-    if claim_status == "IN_PROGRESS":
-        # First check whether the appointment was committed.
+    if claim_status in ("IN_PROGRESS", "RECLAIMED"):
+        # First check whether the appointment was committed in the database or not
         recovered = recover_idempotent_booking(
             connection,
             key,
@@ -1123,15 +1123,16 @@ def handle_booking(event, patient_id, connection):
             return recovered_waitlist
 
         # Neither operation has completed yet.
-        return response(
-            409,
-            {
-                "message": (
-                    "This booking request is still processing; "
-                    "retry with the same key"
-                )
-            }
-        )
+        if claim_status == "IN_PROGRESS":
+            return response(
+                409,
+                {
+                    "message": (
+                        "This booking request is still processing; "
+                        "retry with the same key"
+                    )
+                }
+            )
 
 
     try:
@@ -1515,20 +1516,22 @@ def cancel_appointment(connection, patient_id, appointment_id):
                 "appointment_id=%s slot_id=%s",
                 appointment_id,
                 appointment["slot_id"],
+
             )
-            insert_outbox_event(
-                cursor,
-                "SlotSeatFreed",
-                {
-                    "appointmentId": appointment_id,
-                    "patientId": patient_id,
-                    "doctorId": appointment["doctor_id"],
-                    "slotId": appointment["slot_id"],
-                    "slotDate": str(appointment["slot_date"]),
-                    "startTime": str(appointment["start_time"]),
-                    "endTime": str(appointment["end_time"]),
-                },
-            )
+            if hours_before >= Decimal("1"):
+                insert_outbox_event(
+                    cursor,
+                    "SlotSeatFreed",
+                    {
+                        "appointmentId": appointment_id,
+                        "patientId": patient_id,
+                        "doctorId": appointment["doctor_id"],
+                        "slotId": appointment["slot_id"],
+                        "slotDate": str(appointment["slot_date"]),
+                        "startTime": str(appointment["start_time"]),
+                        "endTime": str(appointment["end_time"]),
+                    },
+                )
             logger.info(
                 "SlotSeatFreed event inserted into event_outbox. "
                 "appointment_id=%s slot_id=%s",
@@ -1908,7 +1911,9 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
     # committed but waitlist cleanup did not.
     booking_reference = str(
         uuid.uuid5(uuid.NAMESPACE_URL, f"medislot-waitlist:{offer_id}")
+
     )
+    # Check if the patient already has an appointment for this offer check if yes then delete all the wailtilist people , this is also the retry path
 
     with connection.cursor() as cursor:
         cursor.execute(
@@ -1974,6 +1979,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         connection.begin()
 
         with connection.cursor() as cursor:
+            # locking the patinet rows
             cursor.execute(
                 """
                 SELECT patient_id
@@ -1985,7 +1991,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
             )
             if not cursor.fetchone():
                 raise ApiError(404, "Patient not found")
-
+            # locking the slot rows
             cursor.execute(
                 """
                 SELECT slot_id, doctor_id, consultation_type_id,
@@ -2064,7 +2070,8 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
                 (patient_id, slot["doctor_id"]),
             )
             booked_count = cursor.fetchone()["booked_count"]
-
+            # checking whether the patient has already booked the maximum number of appointments for this doctor
+            # if it is over the limit then the offer is automatically declined and the next patient in the waitlist is offered the appointment
             if booked_count >= MAX_BOOKED_APPOINTMENTS_PER_DOCTOR:
                 raise WaitlistOfferAppointmentLimitReached()
 
@@ -2354,6 +2361,7 @@ def decline_waitlist_offer(
     remove_active_waitlist_entry(entry, "ACTIVE")
 
     if auto_decline_message:
+        dispatch_outbox(connection)
         return response(409, {"message": auto_decline_message})
 
     return response(
@@ -2465,7 +2473,7 @@ def lambda_handler(event, context):
 
         # Outbox delivery is handled by the scheduled dispatcher. Returning
         # immediately keeps booking/cancellation API latency independent of EventBridge.
-        return result
+        
 
     except ApiError as exc:
         logger.warning("Request rejected. status=%s message=%s request_id=%s",

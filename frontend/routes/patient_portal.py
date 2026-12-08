@@ -920,15 +920,26 @@ def confirm_reschedule(appointment_id):
         )
 
     try:
+        new_slot_id = int(new_slot_id)
+        idempotency_session_key = (
+            f"reschedule_idempotency:{appointment_id}:{new_slot_id}"
+        )
+        idempotency_key = session.get(idempotency_session_key)
+        if not idempotency_key:
+            idempotency_key = str(uuid.uuid4())
+            session[idempotency_session_key] = idempotency_key
+
         api_response = APIClient.request(
             "POST",
             f"/patients/me/appointments/{appointment_id}/reschedule",
             json={
-                "new_slot_id": int(new_slot_id)
-            }
+                "new_slot_id": new_slot_id
+            },
+            headers={"Idempotency-Key": idempotency_key},
         )
 
         if api_response.status_code in (200, 201):
+            session.pop(idempotency_session_key, None)
             data = _response_data(api_response)
             flash(
                 data.get(
