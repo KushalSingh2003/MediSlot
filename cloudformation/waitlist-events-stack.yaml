@@ -295,6 +295,7 @@ Resources:
         Variables:
           SSM_PREFIX: !Sub '/${ProjectName}/${Env}'
           METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
+          TIMEZONE: Asia/Kolkata
           SES_FROM_ADDRESS: 'kushalsingh99807@gmail.com'
           FRONTEND_BASE_URL: !Ref FrontendBaseUrl
 

@@ -3,7 +3,9 @@ import os
 import json
 import logging
 import html
+from datetime import datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import boto3
 import pymysql
@@ -16,6 +18,22 @@ logger.setLevel(logging.INFO)
 logger.info("Initializing MediSlot Waitlist Notification Lambda")
 
 ses = boto3.client("ses")
+TIMEZONE = ZoneInfo(
+    (os.environ.get("TIMEZONE") or "Asia/Kolkata").strip() or "Asia/Kolkata"
+)
+
+
+def format_expiration_time(expires_at):
+    if not isinstance(expires_at, str):
+        raise ValueError("Offer expiry must be an ISO-8601 string")
+
+    expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    if expiry.tzinfo is None:
+        raise ValueError("Offer expiry must include a timezone")
+
+    return expiry.astimezone(TIMEZONE).strftime(
+        "%d %B %Y at %I:%M:%S %p %Z"
+    )
 
 
 def lambda_handler(event, context):
@@ -175,14 +193,17 @@ def lambda_handler(event, context):
             conn.close()
             logger.info("RDS connection closed")
 
-        expires = detail.get(
-            "expiresAt",
-            "15 minutes from now"
+        expires_at = detail.get("expiresAt")
+        expires = (
+            format_expiration_time(expires_at)
+            if expires_at
+            else "15 minutes from now"
         )
 
         logger.info(
-            "Preparing offer notification. ExpiresAt=%s",
-            expires
+            "Preparing offer notification. ExpiresAt=%s DisplayExpiry=%s",
+            expires_at,
+            expires,
         )
 
         patient_name = patient.get("name") or "there"

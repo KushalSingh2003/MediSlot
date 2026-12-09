@@ -5,6 +5,8 @@ import uuid
 import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
+
 
 import boto3
 import pymysql
@@ -34,6 +36,7 @@ secretsmanager = boto3.client("secretsmanager")
 events = boto3.client("events")
 dynamodb = boto3.resource("dynamodb")
 dynamodb_client = boto3.client("dynamodb")
+TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Kolkata"))
 
 ENV = os.environ.get("ENV", "dev")
 SSM_PREFIX = os.environ.get("SSM_PREFIX", f"/medislot/{ENV}")
@@ -517,9 +520,11 @@ def release_patient_lock(connection, lock_name, request_id):
 
 
 def load_appointment_for_update(cursor, appointment_id, patient_id):
-    logger.info("APPOINTMENT_LOOKUP appointment_id=%s patient_id=%s",
-                appointment_id, patient_id)
-    #locking the appointment row to avoid concurrent reschedule of the same appointment
+    logger.info(
+        "APPOINTMENT_LOOKUP appointment_id=%s patient_id=%s",
+        appointment_id,
+        patient_id,
+    )
     cursor.execute(
         """
         SELECT
@@ -542,6 +547,7 @@ def load_appointment_for_update(cursor, appointment_id, patient_id):
         (appointment_id, patient_id),
     )
     appointment = cursor.fetchone()
+
     if not appointment:
         raise NotFoundError("Appointment not found")
 
@@ -550,33 +556,20 @@ def load_appointment_for_update(cursor, appointment_id, patient_id):
 
     if int(appointment["reschedule_count"]) >= MAX_RESCHEDULES:
         raise ConflictError("Maximum reschedule limit has been reached")
-    #query to combine the two queries to check the appointment start time and the remaining time before the appointment
-    cursor.execute(
-        """
-        SELECT
-            TIMESTAMP(s.slot_date, s.start_time) AS appointment_start
-        FROM appointment_slot AS s
-        WHERE s.slot_id = %s
-        """,
-        (appointment["slot_id"],),
+
+    appointment_start = (
+        datetime.combine(
+            appointment["slot_date"],
+            datetime.min.time(),
+            tzinfo=TIMEZONE,
+        )
+        + appointment["start_time"]
     )
-    timing = cursor.fetchone()
-    # query to check the remaining time before the appointment
-    cursor.execute(
-        """
-        SELECT
-            TIMESTAMPDIFF(
-                SECOND,
-                NOW(),
-                TIMESTAMP(s.slot_date, s.start_time)
-            ) AS seconds_remaining
-        FROM appointment_slot AS s
-        WHERE s.slot_id = %s
-        """,
-        (appointment["slot_id"],),
-    )
-    timing = cursor.fetchone()
-    if not timing or timing["seconds_remaining"] < MIN_HOURS_BEFORE_APPOINTMENT * 3600:
+    seconds_remaining = (
+        appointment_start - datetime.now(TIMEZONE)
+    ).total_seconds()
+
+    if seconds_remaining < MIN_HOURS_BEFORE_APPOINTMENT * 3600:
         raise ConflictError(
             "Appointments cannot be rescheduled within 6 hours of their start time"
         )
@@ -584,7 +577,9 @@ def load_appointment_for_update(cursor, appointment_id, patient_id):
     logger.info(
         "APPOINTMENT_VALIDATED appointment_id=%s old_slot_id=%s "
         "reschedule_count=%s",
-        appointment_id, appointment["slot_id"], appointment["reschedule_count"]
+        appointment_id,
+        appointment["slot_id"],
+        appointment["reschedule_count"],
     )
     return appointment
 

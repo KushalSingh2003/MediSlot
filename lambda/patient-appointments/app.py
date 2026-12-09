@@ -1263,7 +1263,7 @@ def list_appointments(connection, patient_id):
             WHERE a.patient_id = %s
               AND a.hidden_from_patient = FALSE
             ORDER BY s.slot_date DESC, s.start_time DESC
-            LIMIT 10
+            LIMIT 20
             """,
             (patient_id,),
         )
