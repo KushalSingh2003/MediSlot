@@ -42,6 +42,42 @@ Resources:
 
   
 
+  NotificationDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-notification-dlq'
+      MessageRetentionPeriod: 1209600
+
+  NotificationEventDeliveryDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-notification-event-dlq'
+      MessageRetentionPeriod: 1209600
+
+  NotificationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${ProjectName}-${Env}-waitlist-notification'
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt NotificationDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  NotificationDeliveryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-${Env}-notification-deliveries'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: offer_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: offer_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
   # ==========================================================
   # CLOUDWATCH LOG GROUPS
   # ==========================================================
@@ -132,7 +168,16 @@ Resources:
                   - sqs:GetQueueAttributes
                   - sqs:ChangeMessageVisibility
                 Resource:
-                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+                  - Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
+                  - !GetAtt NotificationQueue.Arn
+
+              # Notification delivery idempotency
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt NotificationDeliveryTable.Arn
 
               # EventBridge publishing
               - Effect: Allow
@@ -298,6 +343,7 @@ Resources:
           TIMEZONE: Asia/Kolkata
           SES_FROM_ADDRESS: 'kushalsingh99807@gmail.com'
           FRONTEND_BASE_URL: !Ref FrontendBaseUrl
+          NOTIFICATION_DELIVERY_TABLE_NAME: !Ref NotificationDeliveryTable
 
       VpcConfig:
         SubnetIds:
@@ -329,19 +375,51 @@ Resources:
 
       Targets:
         - Id: WaitlistNotificationTarget
-          Arn: !GetAtt NotificationFunction.Arn
+          Arn: !GetAtt NotificationQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt NotificationEventDeliveryDeadLetterQueue.Arn
 
-  # ==========================================================
-  # PERMISSION FOR EVENTBRIDGE TO INVOKE NOTIFICATION LAMBDA
-  # ==========================================================
-
-  NotificationInvokePermission:
-    Type: AWS::Lambda::Permission
+  NotificationQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
     Properties:
-      FunctionName: !GetAtt NotificationFunction.Arn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt NotificationRule.Arn
+      Queues:
+        - !Ref NotificationQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt NotificationQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt NotificationRule.Arn
+
+  NotificationEventDeliveryDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref NotificationEventDeliveryDeadLetterQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt NotificationEventDeliveryDeadLetterQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt NotificationRule.Arn
+
+  NotificationEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt NotificationQueue.Arn
+      FunctionName: !Ref NotificationFunction
+      BatchSize: 1
+      Enabled: true
 
   # ==========================================================
   # EVENTBRIDGE SCHEDULER ROLE
@@ -498,6 +576,63 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistNotificationDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-waitlist-notification-dlq-not-empty'
+      AlarmDescription: Waitlist notification messages reached the dead-letter queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt NotificationDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistNotificationEventDeliveryDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-waitlist-notification-event-dlq-not-empty'
+      AlarmDescription: EventBridge could not deliver a waitlist notification event to SQS.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt NotificationEventDeliveryDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventsTopicArn'
+
+  WaitlistNotificationQueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${Env}-waitlist-notification-queue-age-high'
+      AlarmDescription: The oldest waitlist notification has been waiting over five minutes.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt NotificationQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 300
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:

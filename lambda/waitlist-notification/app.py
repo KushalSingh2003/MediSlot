@@ -3,7 +3,9 @@ import os
 import json
 import logging
 import html
-from datetime import datetime
+import time
+import uuid
+from datetime import datetime, timezone
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,134 @@ ses = boto3.client("ses")
 TIMEZONE = ZoneInfo(
     (os.environ.get("TIMEZONE") or "Asia/Kolkata").strip() or "Asia/Kolkata"
 )
+NOTIFICATION_CLAIM_LEASE_SECONDS = 120
+NOTIFICATION_DELIVERY_TTL_SECONDS = 30 * 24 * 60 * 60
+
+
+class NotificationAlreadyInProgressError(Exception):
+    pass
+
+
+def get_notification_delivery_table():
+    table_name = os.environ.get("NOTIFICATION_DELIVERY_TABLE_NAME")
+    if not table_name:
+        raise RuntimeError("NOTIFICATION_DELIVERY_TABLE_NAME is not configured")
+    return boto3.resource("dynamodb").Table(table_name)
+
+
+def claim_notification_delivery(offer_id):
+    table = get_notification_delivery_table()
+    now = int(time.time())
+    claim_token = str(uuid.uuid4())
+    item = {
+        "offer_id": str(offer_id),
+        "status": "IN_PROGRESS",
+        "claim_token": claim_token,
+        "lease_expires_at": now + NOTIFICATION_CLAIM_LEASE_SECONDS,
+        "expires_at": now + NOTIFICATION_DELIVERY_TTL_SECONDS,
+    }
+
+    for _ in range(3):
+        try:
+            table.put_item(
+                Item=item,
+                ConditionExpression="attribute_not_exists(offer_id)",
+            )
+            return claim_token
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") \
+                    != "ConditionalCheckFailedException":
+                raise
+
+        existing = table.get_item(
+            Key={"offer_id": str(offer_id)},
+            ConsistentRead=True,
+        ).get("Item")
+        if not existing:
+            continue
+        if existing.get("status") == "SENT":
+            return None
+
+        try:
+            table.update_item(
+                Key={"offer_id": str(offer_id)},
+                UpdateExpression=(
+                    "SET #status = :in_progress, claim_token = :claim_token, "
+                    "lease_expires_at = :lease, expires_at = :expires"
+                ),
+                ConditionExpression=(
+                    "#status <> :sent AND lease_expires_at <= :now"
+                ),
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={
+                    ":in_progress": "IN_PROGRESS",
+                    ":sent": "SENT",
+                    ":claim_token": claim_token,
+                    ":lease": item["lease_expires_at"],
+                    ":expires": item["expires_at"],
+                    ":now": now,
+                },
+            )
+            return claim_token
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") \
+                    != "ConditionalCheckFailedException":
+                raise
+
+            existing = table.get_item(
+                Key={"offer_id": str(offer_id)},
+                ConsistentRead=True,
+            ).get("Item")
+            if existing and existing.get("status") == "SENT":
+                return None
+            raise NotificationAlreadyInProgressError(
+                f"Notification for offer {offer_id} is already in progress"
+            ) from exc
+
+    raise RuntimeError(
+        f"Unable to claim notification delivery for offer {offer_id}"
+    )
+
+
+def mark_notification_sent(offer_id, claim_token, message_id):
+    now = int(time.time())
+    get_notification_delivery_table().update_item(
+        Key={"offer_id": str(offer_id)},
+        UpdateExpression=(
+            "SET #status = :sent, sent_at = :sent_at, "
+            "message_id = :message_id, expires_at = :expires "
+            "REMOVE lease_expires_at, claim_token"
+        ),
+        ConditionExpression="#status = :in_progress AND claim_token = :claim_token",
+        ExpressionAttributeNames={"#status": "status"},
+        ExpressionAttributeValues={
+            ":sent": "SENT",
+            ":in_progress": "IN_PROGRESS",
+            ":sent_at": datetime.now(timezone.utc).isoformat(),
+            ":message_id": message_id or "unknown",
+            ":expires": now + NOTIFICATION_DELIVERY_TTL_SECONDS,
+            ":claim_token": claim_token,
+        },
+    )
+
+
+def extract_notification_detail(event):
+    if not isinstance(event, dict):
+        raise ValueError("Notification event must be an object")
+
+    records = event.get("Records")
+    if records is not None:
+        if len(records) != 1:
+            raise ValueError("Notification queue batch must contain one message")
+        body = json.loads(records[0]["body"])
+        if not isinstance(body, dict):
+            raise ValueError("Notification queue message body must be an object")
+        event = body
+
+    detail = event.get("detail", event)
+    if not isinstance(detail, dict):
+        raise ValueError("Notification event detail must be an object")
+    return detail
 
 
 def format_expiration_time(expires_at):
@@ -44,9 +174,43 @@ def lambda_handler(event, context):
         request_id
     )
 
-    try:
-        detail = event.get("detail", event)
+    detail = extract_notification_detail(event)
+    offer_id = detail.get("offerId")
+    if not offer_id:
+        raise ValueError("OfferId missing from notification event")
 
+    claim_token = claim_notification_delivery(offer_id)
+    if claim_token is None:
+        logger.info(
+            "Notification already sent; skipping duplicate. OfferId=%s",
+            offer_id,
+        )
+        return {"sent": True, "duplicate": True}
+
+    try:
+        result = send_notification(detail)
+        mark_notification_sent(
+            offer_id,
+            claim_token,
+            result.get("messageId"),
+        )
+        emit_metrics([metric_datum("NotificationsDispatched")])
+        logger.info(
+            "Notification Lambda completed successfully. RequestId=%s",
+            request_id
+        )
+        return result
+    except Exception:
+        logger.exception(
+            "Notification delivery failed. RequestId=%s OfferId=%s",
+            request_id,
+            offer_id,
+        )
+        raise
+
+
+def send_notification(detail):
+    try:
         logger.info(
             "Received offer notification event. PatientId=%s OfferId=%s",
             detail.get("patientId"),
@@ -56,15 +220,7 @@ def lambda_handler(event, context):
         sender = os.environ.get("SES_FROM_ADDRESS", "")
 
         if not sender:
-            logger.warning(
-                "SES_FROM_ADDRESS not configured. Notification skipped."
-            )
-            return {
-                "sent": False,
-                "reason": "SES_FROM_ADDRESS not configured"
-            }
-
-        logger.info("SES sender address configured")
+            raise RuntimeError("SES_FROM_ADDRESS is not configured")
 
         # Frontend URL is used to create the Confirm and Decline links.
         frontend_base_url = os.environ.get(
@@ -72,24 +228,12 @@ def lambda_handler(event, context):
         ).rstrip("/")
 
         if not frontend_base_url:
-            logger.warning(
-                "FRONTEND_BASE_URL not configured. Notification skipped."
-            )
-            return {
-                "sent": False,
-                "reason": "FRONTEND_BASE_URL not configured"
-            }
+            raise RuntimeError("FRONTEND_BASE_URL is not configured")
 
         offer_id = detail.get("offerId")
 
         if not offer_id:
-            logger.warning(
-                "OfferId missing from notification event. Notification skipped."
-            )
-            return {
-                "sent": False,
-                "reason": "offerId missing from event"
-            }
+            raise ValueError("OfferId missing from notification event")
 
         # Encode the offer ID so it is safe to use as a URL path segment.
         encoded_offer_id = quote(str(offer_id), safe="")
@@ -168,24 +312,14 @@ def lambda_handler(event, context):
                 patient = cur.fetchone()
 
                 if not patient:
-                    logger.warning(
-                        "Patient not found. PatientId=%s",
-                        patient_id
+                    raise RuntimeError(
+                        f"Patient not found for notification: {patient_id}"
                     )
-                    return {
-                        "sent": False,
-                        "reason": "patient email unavailable"
-                    }
 
                 if not patient.get("email"):
-                    logger.warning(
-                        "Patient email missing. PatientId=%s",
-                        patient_id
+                    raise RuntimeError(
+                        f"Patient email missing for notification: {patient_id}"
                     )
-                    return {
-                        "sent": False,
-                        "reason": "patient email unavailable"
-                    }
 
                 logger.info("Patient email retrieved successfully")
 
@@ -447,12 +581,6 @@ def lambda_handler(event, context):
             "SES accepted notification. MessageId=%s PatientId=%s",
             response.get("MessageId"),
             detail.get("patientId")
-        )
-        emit_metrics([metric_datum("NotificationsDispatched")])
-
-        logger.info(
-            "Notification Lambda completed successfully. RequestId=%s",
-            request_id
         )
 
         return {
