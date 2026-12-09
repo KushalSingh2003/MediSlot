@@ -1,6 +1,6 @@
 
 AWSTemplateFormatVersion: '2010-09-09'
-Description: MediSlot event-driven waitlist promotion, hold expiry and email notifications
+Description: MediSlot event-driven waitlist promotion, hold expiry and email notifications and associated resources.
 
 Parameters:
   Env:
