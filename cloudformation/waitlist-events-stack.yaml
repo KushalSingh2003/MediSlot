@@ -208,6 +208,14 @@ Resources:
                     - '${TableArn}/index/*'
                     - TableArn:
                         Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableArn'
+              - Sid: WaitlistPromotionEventsTableAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistPromotionEventsTableArn'
 
   # ==========================================================
   # WAITLIST PROMOTION LAMBDA
@@ -241,6 +249,8 @@ Resources:
           METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           WAITLIST_TABLE_NAME:
            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-UnifiedWaitlistTableName'
+          PROMOTION_EVENTS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-WaitlistPromotionEventsTableName'
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
           HOLD_MINUTES: !Ref HoldMinutes
@@ -264,6 +274,7 @@ Resources:
         Fn::ImportValue: !Sub '${ProjectName}-${Env}-WaitlistPromotionQueueArn'
       FunctionName: !Ref PromotionFunction
       BatchSize: 1
+      # as soon as the lambda receives the message, it will process it and delete it from the queue. This is to ensure that the message is processed as quickly as possible and not left in the queue for too long.
       MaximumBatchingWindowInSeconds: 0
       Enabled: true
 

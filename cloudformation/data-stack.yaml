@@ -190,6 +190,19 @@ Resources:
         AttributeName: ttl
         Enabled: true
 
+  WaitlistPromotionEvents:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-${Env}-WaitlistPromotionEvents'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
   UnifiedWaitlistTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -489,6 +502,14 @@ Outputs:
     Value: !GetAtt RescheduleClaimsTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-RescheduleClaimsTableArn'
+  WaitlistPromotionEventsTableName:
+    Value: !Ref WaitlistPromotionEvents
+    Export:
+      Name: !Sub '${AWS::StackName}-WaitlistPromotionEventsTableName'
+  WaitlistPromotionEventsTableArn:
+    Value: !GetAtt WaitlistPromotionEvents.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-WaitlistPromotionEventsTableArn'
 
   WaitlistTableName:
     Value: !Ref UnifiedWaitlistTable

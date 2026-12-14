@@ -23,11 +23,11 @@ ddb = boto3.resource("dynamodb")
 events = boto3.client("events")
 
 waitlist = ddb.Table(os.environ["WAITLIST_TABLE_NAME"])
+promotion_events = ddb.Table(os.environ["PROMOTION_EVENTS_TABLE_NAME"])
 
 BUS = os.environ["EVENT_BUS_NAME"]
 HOLD_MINUTES = int(os.environ.get("HOLD_MINUTES", "15"))
-PROMOTION_EVENT_SK = "META#PROMOTION_EVENT"
-EVENT_MARKER_TTL_SECONDS = 86400
+EVENT_MARKER_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 def db():
@@ -104,27 +104,26 @@ def lambda_handler(event, context):
                 logger.warning("Ignoring event without slot ID")
                 continue
 
-            marker_key = {
-                "PK": f"EVENT#{event_id}",
-                "SK": PROMOTION_EVENT_SK
-            }
+            marker_key = {"event_id": event_id}
 
             try:
                 logger.info("Creating event processing marker: %s", event_id)
 
-                waitlist.put_item(
+                marker_created_at = datetime.now(timezone.utc)
+                promotion_events.put_item(
                     Item={
                         **marker_key,
-                        "entity": "PROMOTION_EVENT",
-                        "event_id": event_id,
                         "slot_id": slot_id,
                         "status": "EVENT_PROCESSING",
+                        "created_at": marker_created_at.isoformat(
+                            timespec="seconds"
+                        ).replace("+00:00", "Z"),
                         "ttl": (
-                            int(datetime.now(timezone.utc).timestamp())
+                            int(marker_created_at.timestamp())
                             + EVENT_MARKER_TTL_SECONDS
                         )
                     },
-                    ConditionExpression="attribute_not_exists(PK)"
+                    ConditionExpression="attribute_not_exists(event_id)"
                 )
 
                 logger.info("Event processing marker created")
@@ -148,7 +147,7 @@ def lambda_handler(event, context):
                     result
                 )
 
-                waitlist.update_item(
+                promotion_events.update_item(
                     Key=marker_key,
                     UpdateExpression="SET #s=:done",
                     ConditionExpression="#s=:processing",
@@ -171,7 +170,7 @@ def lambda_handler(event, context):
 
                 if event_id:
                     try:
-                        waitlist.delete_item(
+                        promotion_events.delete_item(
                             Key=marker_key,
                             ConditionExpression="#s=:processing",
                             ExpressionAttributeNames={"#s": "status"},
