@@ -43,11 +43,16 @@ SSM_PREFIX = os.environ.get("SSM_PREFIX", f"/medislot/{ENV}")
 
 WAITLIST_TABLE_NAME = os.environ.get("WAITLIST_TABLE_NAME")
 IDEMPOTENCY_TABLE_NAME = os.environ.get("IDEMPOTENCY_TABLE_NAME")
+RESCHEDULE_CLAIMS_TABLE_NAME = os.environ.get("RESCHEDULE_CLAIMS_TABLE_NAME")
 EVENT_BUS_NAME = os.environ.get("EVENT_BUS_NAME")
 
 WAITLIST_TABLE = dynamodb.Table(WAITLIST_TABLE_NAME) if WAITLIST_TABLE_NAME else None
 IDEMPOTENCY_TABLE = (
     dynamodb.Table(IDEMPOTENCY_TABLE_NAME) if IDEMPOTENCY_TABLE_NAME else None
+)
+RESCHEDULE_CLAIMS_TABLE = (
+    dynamodb.Table(RESCHEDULE_CLAIMS_TABLE_NAME)
+    if RESCHEDULE_CLAIMS_TABLE_NAME else None
 )
 DYNAMODB_SERIALIZER = TypeSerializer()
 
@@ -331,7 +336,9 @@ def acquire_idempotency(key, request_id):
                 },
             )
             logger.info("IDEMPOTENCY_RECLAIMED request_id=%s key=%s",
+                        
                         request_id, key)
+            # return none ensures that there is no completed reposnse to return , we can go ahead with the reschduling process
             return None
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") \
@@ -439,13 +446,13 @@ def fail_idempotency(key, error_code, request_id):
 
 def create_saga_claim(execution_id, patient_id, appointment_id,
                       old_slot_id, new_slot_id, request_id):
-    if not IDEMPOTENCY_TABLE:
-        raise RuntimeError("IDEMPOTENCY_TABLE_NAME is not configured")
+    if not RESCHEDULE_CLAIMS_TABLE:
+        raise RuntimeError("RESCHEDULE_CLAIMS_TABLE_NAME is not configured")
 
     now = int(datetime.now(timezone.utc).timestamp())
-    IDEMPOTENCY_TABLE.put_item(
+    RESCHEDULE_CLAIMS_TABLE.put_item(
         Item={
-            "idem_key": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}",
+            "claim_id": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}",
             "record_type": "RESCHEDULE_SAGA_CLAIM",
             "patient_id": patient_id,
             "appointment_id": str(appointment_id),
@@ -456,7 +463,7 @@ def create_saga_claim(execution_id, patient_id, appointment_id,
             "request_id": request_id,
             "ttl": now + CLAIM_TTL_SECONDS,
         },
-        ConditionExpression="attribute_not_exists(idem_key)",
+        ConditionExpression="attribute_not_exists(claim_id)",
     )
     logger.info("SAGA_CLAIM_CREATED request_id=%s execution_id=%s",
                 request_id, execution_id)
@@ -476,11 +483,11 @@ def update_saga_claim(execution_id, status, request_id, extra=None):
             values[value_token] = value
             expression += f", {name_token} = {value_token}"
 
-    if not IDEMPOTENCY_TABLE:
-        raise RuntimeError("IDEMPOTENCY_TABLE_NAME is not configured")
+    if not RESCHEDULE_CLAIMS_TABLE:
+        raise RuntimeError("RESCHEDULE_CLAIMS_TABLE_NAME is not configured")
 
-    IDEMPOTENCY_TABLE.update_item(
-        Key={"idem_key": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}"},
+    RESCHEDULE_CLAIMS_TABLE.update_item(
+        Key={"claim_id": f"{RESCHEDULE_CLAIM_PREFIX}{execution_id}"},
         UpdateExpression=expression,
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
@@ -497,7 +504,7 @@ def acquire_patient_lock(cursor, patient_id, request_id):
     # MySQL named lock prevents two invocations of this Lambda from running
     # concurrent reschedules for the same patient.
     lock_name = f"medislot-reschedule-{patient_id}"[:64]
-    cursor.execute("SELECT GET_LOCK(%s, 10) AS lock_result", (lock_name,))
+    cursor.execute("SELECT GET_LOCK(%s, 30) AS lock_result", (lock_name,))
     result = cursor.fetchone()["lock_result"]
     if result != 1:
         logger.warning("PATIENT_LOCK_NOT_ACQUIRED request_id=%s patient_id=%s",
@@ -1154,8 +1161,6 @@ def handle_reschedule(event, connection, patient_id, request_id):
     reschedule_writes_started = False
     execution_id = str(uuid.uuid4())
     old_slot_id = None
-    target_waitlist_entry = None
-    removed_waitlist_entry = None
 
     try:
         with connection.cursor() as cursor:
@@ -1173,23 +1178,8 @@ def handle_reschedule(event, connection, patient_id, request_id):
             #basic validation of the new slot to ensure it is different from the old slot, available, and has capacity
             validate_new_slot(appointment, new_slot)
 
-            target_waitlist_entry = get_waitlist_entry_for_slot(
-                patient_id,
-                new_slot_id,
-            )
-            if target_waitlist_entry:
-                if target_waitlist_entry.get("status") == "OFFERED":
-                    raise ConflictError(
-                        "You have an active offer for the destination slot. "
-                        "Accept or decline it before rescheduling."
-                    )
-                if target_waitlist_entry.get("status") != "WAITING":
-                    raise ConflictError(
-                        "The destination waitlist entry is not in a removable state"
-                    )
-        connection.rollback()  # Release read locks before the claim transaction.
-        # this function is used to check if the saga is
         reschedule_writes_started = True
+        # this function starts the proccess of reschdule saga
         create_saga_claim(
             execution_id,
             patient_id,
@@ -1208,11 +1198,6 @@ def handle_reschedule(event, connection, patient_id, request_id):
             request_id,
             {"new_slot_claimed_at": datetime.now(timezone.utc).isoformat()},
         )
-
-        if target_waitlist_entry:
-            if remove_waiting_waitlist_entry(target_waitlist_entry):
-                removed_waitlist_entry = target_waitlist_entry
-
         event_detail = finalize_reschedule(
             connection,
             appointment_id,
@@ -1275,17 +1260,6 @@ def handle_reschedule(event, connection, patient_id, request_id):
                 )
             except CompensationError as compensation_exc:
                 compensation_error = compensation_exc
-
-        if removed_waitlist_entry and not database_committed:
-            try:
-                restore_waitlist_entry(removed_waitlist_entry)
-            except Exception as restore_exc:
-                logger.exception(
-                    "WAITLIST_RESTORE_FAILED request_id=%s execution_id=%s",
-                    request_id,
-                    execution_id,
-                )
-                compensation_error = restore_exc
 
         if compensation_error:
             try:

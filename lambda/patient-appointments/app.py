@@ -1262,6 +1262,7 @@ def list_appointments(connection, patient_id):
             JOIN doctor d ON d.doctor_id = s.doctor_id
             WHERE a.patient_id = %s
               AND a.hidden_from_patient = FALSE
+              AND a.status = 'BOOKED'
             ORDER BY s.slot_date DESC, s.start_time DESC
             LIMIT 20
             """,

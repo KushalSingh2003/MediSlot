@@ -42,6 +42,7 @@ def claim_notification_delivery(offer_id):
     table = get_notification_delivery_table()
     now = int(time.time())
     claim_token = str(uuid.uuid4())
+    # making sure that no other process is trying to send the notification for the same offer at the same time, if yes then we will skip sending the notification and return None
     item = {
         "offer_id": str(offer_id),
         "status": "IN_PROGRESS",
@@ -133,7 +134,7 @@ def mark_notification_sent(offer_id, claim_token, message_id):
         },
     )
 
-
+# from the notification queue , the offerID and patient ID
 def extract_notification_detail(event):
     if not isinstance(event, dict):
         raise ValueError("Notification event must be an object")

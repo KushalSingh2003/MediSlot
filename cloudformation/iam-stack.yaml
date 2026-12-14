@@ -1286,7 +1286,16 @@ Resources:
                 Resource:
                   - Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableArn'
 
-              # 6. Publish appointment events to EventBridge
+              # 6. Track reschedule saga claims and state
+              - Sid: ManageRescheduleClaims
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableArn'
+
+              # 7. Publish appointment events to EventBridge
               - Sid: PublishAppointmentEvents
                 Effect: Allow
                 Action:
@@ -1294,7 +1303,7 @@ Resources:
                 Resource:
                   Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusArn'
 
-              # 7. Publish CloudWatch custom metrics
+              # 8. Publish CloudWatch custom metrics
               - Sid: PublishAppointmentMetrics
                 Effect: Allow
                 Action:

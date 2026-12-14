@@ -1058,6 +1058,8 @@ Resources:
           METRIC_NAMESPACE: !Sub '${ProjectName}/${Env}/Appointments'
           IDEMPOTENCY_TABLE_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-IdempotencyTableName'
+          RESCHEDULE_CLAIMS_TABLE_NAME:
+            Fn::ImportValue: !Sub '${ProjectName}-${Env}-data-RescheduleClaimsTableName'
           # EventBridge
           EVENT_BUS_NAME:
             Fn::ImportValue: !Sub '${ProjectName}-${Env}-AppointmentEventBusName'
