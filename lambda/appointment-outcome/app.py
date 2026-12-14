@@ -76,7 +76,7 @@ def update_appointment_outcome(connection, doctor_id, appointment_id, outcome):
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT a.status, aps.slot_date, aps.end_time
+                SELECT a.status, aps.slot_date, aps.start_time, aps.end_time
                 FROM appointments a
                 JOIN appointment_slot aps ON aps.slot_id = a.slot_id
                 WHERE a.appointment_id = %s
@@ -98,6 +98,14 @@ def update_appointment_outcome(connection, doctor_id, appointment_id, outcome):
                     {"message": "Only booked appointments can be marked"},
                 )
 
+            slot_start = (
+                datetime.combine(
+                    appointment["slot_date"],
+                    datetime.min.time(),
+                    tzinfo=TIMEZONE,
+                )
+                + appointment["start_time"]
+            )
             slot_end = (
                 datetime.combine(
                     appointment["slot_date"],
@@ -110,14 +118,25 @@ def update_appointment_outcome(connection, doctor_id, appointment_id, outcome):
                 minutes=OUTCOME_GRACE_MINUTES
             )
 
-            if datetime.now(TIMEZONE) < outcome_available_at:
+            now = datetime.now(TIMEZONE)
+            if now < slot_start:
+                connection.rollback()
+                return response(
+                    409,
+                    {
+                        "message": "The outcome can be recorded after the appointment slot starts.",
+                        "availableAt": slot_start.isoformat(),
+                    },
+                )
+
+            if now > outcome_available_at:
                 connection.rollback()
                 return response(
                     409,
                     {
                         "message": (
-                            "The outcome can be recorded 30 minutes after "
-                            "the appointment slot ends."
+                            "The outcome window has ended. The appointment "
+                            "will be marked completed automatically."
                         ),
                         "availableAt": outcome_available_at.isoformat(),
                     },
@@ -161,10 +180,63 @@ def update_appointment_outcome(connection, doctor_id, appointment_id, outcome):
     )
 
 
+def auto_complete_expired_appointments(connection):
+    cutoff = (
+        datetime.now(TIMEZONE) - timedelta(minutes=OUTCOME_GRACE_MINUTES)
+    ).replace(tzinfo=None)
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE appointments a
+                JOIN appointment_slot aps ON aps.slot_id = a.slot_id
+                SET a.status = 'COMPLETED',
+                    a.updated_at = CURRENT_TIMESTAMP
+                WHERE a.status = 'BOOKED'
+                  AND (
+                    aps.slot_date < %s
+                    OR (
+                        aps.slot_date = %s
+                        AND aps.end_time < %s
+                    )
+                  )
+                """,
+                (cutoff.date(), cutoff.date(), cutoff.time()),
+            )
+            completed_count = cursor.rowcount
+
+        connection.commit()
+        logger.info(
+            "Auto-completed appointments with expired outcome windows. "
+            "count=%d cutoff=%s",
+            completed_count,
+            cutoff.isoformat(),
+        )
+        return completed_count
+    except Exception:
+        connection.rollback()
+        raise
+
+
 def lambda_handler(event, context):
     request_id = getattr(context, "aws_request_id", "unknown")
     method = event.get("httpMethod")
     resource = event.get("resource")
+
+    if (
+        event.get("source") == "aws.events"
+        and event.get("detail-type") == "Scheduled Event"
+    ):
+        connection = get_db_connection()
+        try:
+            return {
+                "completedCount": auto_complete_expired_appointments(
+                    connection
+                )
+            }
+        finally:
+            connection.close()
 
     if method == "OPTIONS":
         return response(200, {"message": "OK"})

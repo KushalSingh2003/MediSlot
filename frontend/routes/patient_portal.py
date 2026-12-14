@@ -359,7 +359,19 @@ def accept_waitlist_offer(offer_id):
         data = _response_data(result)
         if result.status_code in (200, 201):
             appointment_id = data.get("appointment_id")
-            flash("Waitlist offer accepted. Your appointment is confirmed.", "success")
+            if (
+                result.status_code == 200
+                and data.get("message") == "Offer already accepted"
+            ):
+                flash(
+                    "This offer has already been accepted. Your appointment is booked.",
+                    "info",
+                )
+            else:
+                flash(
+                    "Waitlist offer accepted. Your appointment is confirmed.",
+                    "success",
+                )
             if appointment_id:
                 return redirect(url_for("patient.appointment_detail", appointment_id=appointment_id))
         elif result.status_code == 403:

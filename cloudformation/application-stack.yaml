@@ -830,6 +830,25 @@ Resources:
         SecurityGroupIds:
         - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
 
+  AppointmentOutcomeAutoCompleteRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${ProjectName}-${Env}-appointment-outcome-auto-complete'
+      Description: Mark appointments completed after the outcome window closes.
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: AppointmentOutcomeAutoCompleteTarget
+          Arn: !GetAtt AppointmentOutcomeFunction.Arn
+
+  AppointmentOutcomeAutoCompletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AppointmentOutcomeFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AppointmentOutcomeAutoCompleteRule.Arn
+
   SlotTemplateAdminLogGroup:
     Type: AWS::Logs::LogGroup
     Metadata:

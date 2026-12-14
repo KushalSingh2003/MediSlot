@@ -299,6 +299,14 @@ def get_doctor_appointments(doctor_id, filters):
         now = datetime.now(TIMEZONE)
 
         for row in rows:
+            slot_start = (
+                datetime.combine(
+                    row["slot_date"],
+                    datetime.min.time(),
+                    tzinfo=TIMEZONE,
+                )
+                + row["start_time"]
+            )
             slot_end = (
                 datetime.combine(
                     row["slot_date"],
@@ -309,7 +317,8 @@ def get_doctor_appointments(doctor_id, filters):
             )
             can_record_outcome = (
                 row["appointment_status"] == "BOOKED"
-                and now >= slot_end + timedelta(minutes=OUTCOME_GRACE_MINUTES)
+                and slot_start <= now
+                and now <= slot_end + timedelta(minutes=OUTCOME_GRACE_MINUTES)
             )
 
             appointments.append({

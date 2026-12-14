@@ -1992,6 +1992,36 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
             )
             if not cursor.fetchone():
                 raise ApiError(404, "Patient not found")
+
+            cursor.execute(
+                """
+                SELECT appointment_id, slot_id
+                FROM appointments
+                WHERE patient_id = %s
+                  AND booking_reference = %s
+                LIMIT 1
+                FOR UPDATE
+                """,
+                (patient_id, booking_reference),
+            )
+            existing_appointment = cursor.fetchone()
+
+        if existing_appointment:
+            connection.commit()
+            remove_all_waitlist_entries_for_slot(
+                existing_appointment["slot_id"]
+            )
+            return response(
+                200,
+                {
+                    "message": "Offer already accepted",
+                    "appointment_id": int(
+                        existing_appointment["appointment_id"]
+                    ),
+                },
+            )
+
+        with connection.cursor() as cursor:
             # locking the slot rows
             cursor.execute(
                 """
