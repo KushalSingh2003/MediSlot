@@ -505,6 +505,15 @@
         font-size: .92rem;
     }
     .wl-offer i { font-size: 1.1rem; animation: cpRing 1.8s ease-in-out infinite; transform-origin: top center; }
+    .wl-offer-timer {
+        display: inline-flex;
+        align-items: center;
+        gap: .45rem;
+        margin-left: auto;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+    .wl-offer-timer i { animation: cpHourWobble 1.2s ease-in-out infinite; }
 
     /* ---- detail tiles ---- */
     .wl-details {
@@ -549,6 +558,27 @@
         border-top: 2px dashed var(--cp-beige);
     }
     .wl-actions form { margin: 0; }
+    .wl-offer-actions {
+        display: flex;
+        gap: .7rem;
+        margin-bottom: 1rem;
+    }
+    .wl-offer-actions form { flex: 1; }
+    .wl-offer-actions .wl-btn { height: 100%; }
+    .wl-offer-actions .wl-btn-accept {
+        background: var(--cp-blue);
+        border-color: var(--cp-blue);
+        color: #fff;
+    }
+    .wl-offer-actions .wl-btn-decline {
+        background: #fff;
+        border-color: var(--cp-ink);
+        color: var(--cp-ink);
+    }
+    .wl-offer-actions .wl-btn:disabled {
+        cursor: not-allowed;
+        opacity: .55;
+    }
     .wl-btn {
         width: 100%;
         display: inline-flex;
@@ -728,7 +758,9 @@
 
             {% for item in waitlists %}
 
-                <article class="wl-card {% if item.status == 'OFFERED' %}is-offered{% endif %}"
+                <article class="wl-card {% if item.status == 'OFFERED' and item.offer_status == 'ACTIVE' %}is-offered{% endif %}"
+                         data-waitlist-id="{{ item.waitlist_id }}"
+                         data-offer-id="{{ item.offer_id or '' }}"
                          style="--i:{{ loop.index0 }}">
 
                     <!-- Doctor + status -->
@@ -752,10 +784,14 @@
                         {% endif %}
                     </div>
 
-                    {% if item.status == "OFFERED" %}
+                    {% if item.status == "OFFERED" and item.offer_status == "ACTIVE" and item.offer_id and item.expires_at %}
                         <div class="wl-offer">
                             <i class="bi bi-bell-fill"></i>
                             A slot has been offered to you!
+                            <span class="wl-offer-timer" data-offer-expiry="{{ item.expires_at }}">
+                                <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                                <span class="wl-offer-countdown">--:--</span>
+                            </span>
                         </div>
                     {% endif %}
 
@@ -789,6 +825,24 @@
 
                     <!-- Actions -->
                     <div class="wl-actions">
+                        {% if item.status == "OFFERED" and item.offer_status == "ACTIVE" and item.offer_id and item.expires_at %}
+                            <div class="wl-offer-actions">
+                                <form method="POST"
+                                      action="{{ url_for('patient.accept_waitlist_offer', offer_id=item.offer_id) }}">
+                                    <button type="submit" class="wl-btn wl-btn-accept">
+                                        <i class="bi bi-check-circle"></i>
+                                        Accept &amp; Book
+                                    </button>
+                                </form>
+                                <form method="POST"
+                                      action="{{ url_for('patient.decline_waitlist_offer', offer_id=item.offer_id) }}">
+                                    <button type="submit" class="wl-btn wl-btn-decline">
+                                        <i class="bi bi-x-circle"></i>
+                                        Decline
+                                    </button>
+                                </form>
+                            </div>
+                        {% endif %}
                         <form method="POST"
                               action="{{ url_for(
                                   'patient.delete_waitlist',
@@ -838,6 +892,64 @@
       tilt.style.setProperty("--ry", (dx * 40).toFixed(1) + "deg");
       tilt.style.setProperty("--rx", (-dy * 40).toFixed(1) + "deg");
     });
+  })();
+</script>
+<script>
+  (function () {
+    var timers = document.querySelectorAll("[data-offer-expiry]");
+
+    function updateOfferCountdowns() {
+      timers.forEach(function (timer) {
+        var expiry = Date.parse(timer.dataset.offerExpiry);
+        var remaining = Math.max(0, Math.floor((expiry - Date.now()) / 1000));
+        var minutes = Math.floor(remaining / 60);
+        var seconds = remaining % 60;
+        var countdown = timer.querySelector(".wl-offer-countdown");
+        if (countdown) {
+          countdown.textContent = remaining > 0
+            ? String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0")
+            : "Expired";
+        }
+
+        if (remaining === 0) {
+          var card = timer.closest(".wl-card");
+          if (card) {
+            card.querySelectorAll(".wl-offer-actions button").forEach(function (button) {
+              button.disabled = true;
+            });
+          }
+        }
+      });
+    }
+
+    updateOfferCountdowns();
+    window.setInterval(updateOfferCountdowns, 1000);
+
+    var waitlistCards = Array.from(
+      document.querySelectorAll(".wl-card[data-waitlist-id]")
+    );
+    if (!waitlistCards.length) return;
+
+    window.setInterval(function () {
+      fetch("{{ url_for('patient.waitlist_offers_data') }}", {
+        credentials: "same-origin"
+      })
+        .then(function (response) {
+          return response.ok ? response.json() : null;
+        })
+        .then(function (data) {
+          if (!data || !Array.isArray(data.offers)) return;
+
+          var hasNewOffer = data.offers.some(function (offer) {
+            var card = waitlistCards.find(function (item) {
+              return item.dataset.waitlistId === String(offer.waitlist_id);
+            });
+            return card && card.dataset.offerId !== String(offer.offer_id);
+          });
+          if (hasNewOffer) window.location.reload();
+        })
+        .catch(function () {});
+    }, 12000);
   })();
 </script>
 {% endblock %}

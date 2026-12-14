@@ -1422,6 +1422,9 @@ def handle_get_waitlists(patient_id, request_id, connection):
                 "end_time": str(slot["end_time"]) if slot else None,
                 "joined_at": item.get("joined_at"),
                 "status": item.get("status", "WAITING"),
+                "offer_status": item.get("offer_status"),
+                "offer_id": item.get("offer_id"),
+                "expires_at": item.get("expires_at"),
             })
 
     logger.info(
