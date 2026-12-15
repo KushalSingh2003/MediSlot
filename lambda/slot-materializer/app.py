@@ -1224,6 +1224,7 @@ def materialize_doctor_slots(
     doctor_id,
     start_date,
     end_date,
+    preserve_existing_slots=False,
 ):
     logger.info(
         "Starting doctor materialization. "
@@ -1276,11 +1277,13 @@ def materialize_doctor_slots(
                     current_date,
                 )
 
-                deleted = delete_unbooked_slots(
-                    cursor,
-                    doctor_id,
-                    current_date,
-                )
+                deleted = 0
+                if not preserve_existing_slots:
+                    deleted = delete_unbooked_slots(
+                        cursor,
+                        doctor_id,
+                        current_date,
+                    )
 
                 doctor_deleted += deleted
 
@@ -1413,7 +1416,10 @@ def materialize_doctor_slots(
 # MATERIALIZE SLOTS
 # ---------------------------------------------------------
 
-def materialize_slots(doctor_id=None):
+def materialize_slots(
+    doctor_id=None,
+    preserve_existing_slots=False,
+):
     connection = None
 
     total_inserted = 0
@@ -1432,13 +1438,14 @@ def materialize_slots(doctor_id=None):
     logger.info(
         "Starting slot materialization. "
         "Environment=%s Doctor=%s Start=%s End=%s "
-        "GenerationDays=%s Timezone=%s",
+        "GenerationDays=%s Timezone=%s PreserveExistingSlots=%s",
         ENV,
         doctor_id,
         local_today,
         end_date,
         GENERATION_DAYS,
         TIMEZONE,
+        preserve_existing_slots,
     )
 
     try:
@@ -1482,6 +1489,7 @@ def materialize_slots(doctor_id=None):
                 doctor_id=current_doctor_id,
                 start_date=local_today,
                 end_date=end_date,
+                preserve_existing_slots=preserve_existing_slots,
             )
 
             doctors_processed += 1
@@ -1564,6 +1572,15 @@ def lambda_handler(event, context):
     try:
 
         doctor_id = event.get("doctor_id")
+        preserve_existing_slots = event.get(
+            "preserve_existing_slots",
+            False,
+        )
+
+        if not isinstance(preserve_existing_slots, bool):
+            raise ValueError(
+                "preserve_existing_slots must be a boolean."
+            )
 
         # When called from the shift API, process
         # only the doctor who selected the shift.
@@ -1583,13 +1600,15 @@ def lambda_handler(event, context):
 
         logger.info(
             "Materialization request accepted. "
-            "RequestId=%s Doctor=%s",
+            "RequestId=%s Doctor=%s PreserveExistingSlots=%s",
             request_id,
             doctor_id,
+            preserve_existing_slots,
         )
 
         result = materialize_slots(
-            doctor_id=doctor_id
+            doctor_id=doctor_id,
+            preserve_existing_slots=preserve_existing_slots,
         )
 
         logger.info(

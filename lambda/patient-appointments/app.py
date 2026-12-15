@@ -941,6 +941,7 @@ def book_appointment(connection, patient_id, slot_id, key):
                 # automatically add the patient to the waitlist.
                 if slot["status"] != "AVAILABLE":
                     raise ApiError(409, "This slot is currently unavailable")
+                
                 cursor.execute(
                         """
                         SELECT COUNT(*) AS booked_count
@@ -1446,7 +1447,7 @@ def cancel_appointment(connection, patient_id, appointment_id):
             cursor.execute(
                 """
                 UPDATE appointments
-                SET status = 'CANCELLED',
+                SET status = 'CANCELLED  ',
                     updated_at = CURRENT_TIMESTAMP
                 WHERE appointment_id = %s
                   AND patient_id = %s

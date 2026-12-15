@@ -165,6 +165,12 @@ def get_doctor_schedule(doctor_id, schedule_date):
                 INNER JOIN consultation_type ct
                     ON ct.id = aps.consultation_type_id
 
+                INNER JOIN doctor_consultation_type dct
+                    ON dct.doctor_id = aps.doctor_id
+                    AND dct.consultation_type_id =
+                        aps.consultation_type_id
+                    AND dct.active = TRUE
+
                 LEFT JOIN appointments a
                     ON a.slot_id = aps.slot_id
                     AND a.status = 'BOOKED'

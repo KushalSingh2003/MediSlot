@@ -219,6 +219,14 @@ def slot_availability(cur, doctor_id, q):
             END AS availabilityStatus
             FROM appointment_slot
             WHERE doctor_id=%s
+            AND EXISTS (
+                SELECT 1
+                FROM doctor_consultation_type dct
+                WHERE dct.doctor_id = appointment_slot.doctor_id
+                  AND dct.consultation_type_id =
+                      appointment_slot.consultation_type_id
+                  AND dct.active = TRUE
+            )
             AND slot_date BETWEEN %s AND %s
             AND (
                 slot_date > CURRENT_DATE

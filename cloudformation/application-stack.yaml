@@ -920,7 +920,7 @@ Resources:
       Layers:
       - !Ref AuthDependenciesLayer
       MemorySize: 256
-      Timeout: 15
+      Timeout: 900
       TracingConfig:
         Mode: Active
       LoggingConfig:
@@ -937,6 +937,44 @@ Resources:
           - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-PrivateSubnetIds'
         SecurityGroupIds:
         - Fn::ImportValue: !Sub '${ProjectName}-${Env}-network-LambdaSgId'
+
+  SlotMaterializerScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-slot-materializer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt SlotMaterializerFunction.Arn
+
+  SlotMaterializerDailySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${ProjectName}-${Env}-slot-materializer-daily'
+      Description: Extend the rolling appointment availability window daily
+      ScheduleExpression: 'cron(0 1 * * ? *)'
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt SlotMaterializerFunction.Arn
+        RoleArn: !GetAtt SlotMaterializerScheduleRole.Arn
+        Input: '{"preserve_existing_slots": true}'
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+          MaximumEventAgeInSeconds: 3600
+
     # ============================================================
     # FRONTEND EC2 IAM ROLE
     # ============================================================
