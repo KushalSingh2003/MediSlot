@@ -9,6 +9,7 @@ import pymysql
 from botocore.exceptions import ClientError
 from pymysql.cursors import DictCursor
 from lambda_metrics import emit_metrics, metric_datum
+# just a temporary fix to avoid circular import issues, will be refactored later
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
