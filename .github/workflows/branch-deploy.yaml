@@ -568,6 +568,7 @@ jobs:
             --key "${ARTIFACT_PREFIX}/frontend.zip" \
             --region "$AWS_REGION"
       - name: Deploy Application Stack
+        id: deploy_application
         shell: bash
         run: |
           set -euo pipefail
@@ -584,6 +585,18 @@ jobs:
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --region "$AWS_REGION"
+
+      - name: Report CloudFormation validation failure
+        if: failure() && steps.deploy_application.outcome == 'failure'
+        shell: bash
+        run: |
+          aws cloudformation describe-events \
+            --stack-name "medislot-${DEPLOY_ENV}-application" \
+            --filters FailedEvents=true \
+            --region "$AWS_REGION" \
+            --query 'OperationEvents[*].[Timestamp,LogicalResourceId,ResourceType,EventType,ResourceStatus,ResourceStatusReason,ValidationName]' \
+            --output table \
+            --no-cli-pager
   # ==========================================================
   # RUN DATABASE MIGRATION
   # ==========================================================
