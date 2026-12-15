@@ -629,6 +629,7 @@ jobs:
 
           echo "Failed events for latest change set:"
           aws cloudformation describe-events \
+            --stack-name "$STACK_NAME" \
             --change-set-name "$CHANGE_SET_NAME" \
             --filters FailedEvents=true \
             --region "$AWS_REGION" \
