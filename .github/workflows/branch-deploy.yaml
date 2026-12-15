@@ -590,8 +590,46 @@ jobs:
         if: failure() && steps.deploy_application.outcome == 'failure'
         shell: bash
         run: |
+          STACK_NAME="medislot-${DEPLOY_ENV}-application"
+          echo "Recent CloudFormation change sets:"
+          aws cloudformation list-change-sets \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --query 'reverse(sort_by(Summaries, &CreationTime))[:5].[CreationTime,ChangeSetName,Status,StatusReason]' \
+            --output table \
+            --no-cli-pager
+
+          CHANGE_SET_NAME=$(aws cloudformation list-change-sets \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --query 'reverse(sort_by(Summaries[?Status == `FAILED`], &CreationTime))[0].ChangeSetName' \
+            --output text \
+            --no-cli-pager)
+
+          if [ -z "$CHANGE_SET_NAME" ] || [ "$CHANGE_SET_NAME" = "None" ]; then
+            echo "No retained change set found; showing failed stack events."
+            aws cloudformation describe-events \
+              --stack-name "$STACK_NAME" \
+              --filters FailedEvents=true \
+              --region "$AWS_REGION" \
+              --query 'OperationEvents[*].[Timestamp,LogicalResourceId,ResourceType,EventType,ResourceStatus,ResourceStatusReason,ValidationName]' \
+              --output table \
+              --no-cli-pager
+            exit 0
+          fi
+
+          echo "Latest failed change set details:"
+          aws cloudformation describe-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME" \
+            --region "$AWS_REGION" \
+            --query '{Name:ChangeSetName,Status:Status,Reason:StatusReason}' \
+            --output json \
+            --no-cli-pager
+
+          echo "Failed events for latest change set:"
           aws cloudformation describe-events \
-            --stack-name "medislot-${DEPLOY_ENV}-application" \
+            --change-set-name "$CHANGE_SET_NAME" \
             --filters FailedEvents=true \
             --region "$AWS_REGION" \
             --query 'OperationEvents[*].[Timestamp,LogicalResourceId,ResourceType,EventType,ResourceStatus,ResourceStatusReason,ValidationName]' \
