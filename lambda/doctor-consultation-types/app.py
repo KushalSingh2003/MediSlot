@@ -585,6 +585,7 @@ def delete_consultation_type(connection, doctor_id, event):
 
         # Warn before deleting a type that has upcoming appointments.
         # The client must repeat the request with ?confirm=true to go ahead.
+        # just a commernt
         if not confirmed:
             appointments = find_upcoming_appointments_for_type(
                 cursor, doctor_id, consultation_type_id
