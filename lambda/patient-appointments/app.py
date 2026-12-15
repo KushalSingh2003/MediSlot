@@ -1765,143 +1765,14 @@ def remove_active_waitlist_entry(entry, expected_offer_status):
             raise
 
 
-def remove_all_waitlist_entries_for_slot(slot_id):
-    slot_pk = f"SLOT#{slot_id}"
-    entries = []
-    last_key = None
-
-    while True:
-        query_args = {
-            "IndexName": "slot-join-index",
-            "KeyConditionExpression": Key("GSI1PK").eq(slot_pk),
-        }
-        if last_key:
-            query_args["ExclusiveStartKey"] = last_key
-
-        page = waitlist_table.query(**query_args)
-        entries.extend(page.get("Items", []))
-        last_key = page.get("LastEvaluatedKey")
-
-        if not last_key:
-            break
-
-    removed_count = 0
-
-    for indexed_entry in entries:
-        key = {
-            "PK": indexed_entry["PK"],
-            "SK": indexed_entry["SK"],
-        }
-
-        # Re-read strongly because the GSI result may be stale or promotion
-        # may have changed WAITING to OFFERED since the index query.
-        for attempt in range(5):
-            entry = waitlist_table.get_item(
-                Key=key,
-                ConsistentRead=True,
-            ).get("Item")
-
-            if not entry:
-                break
-
-            if entry.get("entity") != "WAITLIST_ENTRY":
-                raise RuntimeError(
-                    f"Unexpected item in slot index for slot {slot_id}"
-                )
-
-            doctor_id = str(entry["doctor_id"])
-            status = entry["status"]
-            waitlist_id = entry["waitlist_id"]
-
-            delete_condition = (
-                "#status = :status AND waitlist_id = :waitlist_id"
-            )
-            delete_values = {
-                ":status": {"S": status},
-                ":waitlist_id": {"S": str(waitlist_id)},
-            }
-
-            if entry.get("offer_id") is not None:
-                delete_condition += " AND offer_id = :offer_id"
-                delete_values[":offer_id"] = {
-                    "S": str(entry["offer_id"])
-                }
-            else:
-                delete_condition += " AND attribute_not_exists(offer_id)"
-
-            try:
-                dynamodb_client.transact_write_items(
-                    TransactItems=[
-                        {
-                            "Update": {
-                                "TableName": WAITLIST_TABLE_NAME,
-                                "Key": {
-                                    "PK": {"S": entry["PK"]},
-                                    "SK": {
-                                        "S": "META#WAITLIST_COUNTER"
-                                    },
-                                },
-                                "UpdateExpression": (
-                                    "SET #total = #total - :one, "
-                                    "#by_doctor.#doctor = "
-                                    "#by_doctor.#doctor - :one"
-                                ),
-                                "ConditionExpression": (
-                                    "#total >= :one AND "
-                                    "#by_doctor.#doctor >= :one"
-                                ),
-                                "ExpressionAttributeNames": {
-                                    "#total": "total_active",
-                                    "#by_doctor": "active_by_doctor",
-                                    "#doctor": doctor_id,
-                                },
-                                "ExpressionAttributeValues": {
-                                    ":one": {"N": "1"},
-                                },
-                            }
-                        },
-                        {
-                            "Delete": {
-                                "TableName": WAITLIST_TABLE_NAME,
-                                "Key": {
-                                    "PK": {"S": entry["PK"]},
-                                    "SK": {"S": entry["SK"]},
-                                },
-                                "ConditionExpression": delete_condition,
-                                "ExpressionAttributeNames": {
-                                    "#status": "status",
-                                },
-                                "ExpressionAttributeValues": delete_values,
-                            }
-                        },
-                    ]
-                )
-                removed_count += 1
-                break
-
-            except ClientError as exc:
-                error_code = exc.response.get("Error", {}).get("Code")
-                if error_code != "TransactionCanceledException":
-                    raise
-
-                latest = waitlist_table.get_item(
-                    Key=key,
-                    ConsistentRead=True,
-                ).get("Item")
-
-                # Another operation already removed this entry.
-                if not latest:
-                    break
-
-                if attempt == 4:
-                    raise
-
-    logger.info(
-        "Removed waitlist entries for slot. slot_id=%s count=%d",
-        slot_id,
-        removed_count,
-    )
-    return removed_count
+def remove_accepted_waitlist_entry(patient_id, offer_id):
+    entry = get_patient_offer_entry(patient_id, offer_id)
+    if (
+        entry
+        and entry.get("status") == "OFFERED"
+        and entry.get("offer_status") == "ACTIVE"
+    ):
+        remove_active_waitlist_entry(entry, "ACTIVE")
 
 
 def accept_waitlist_offer(connection, patient_id, offer_id):
@@ -1915,7 +1786,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         uuid.uuid5(uuid.NAMESPACE_URL, f"medislot-waitlist:{offer_id}")
 
     )
-    # Check if the patient already has an appointment for this offer check if yes then delete all the wailtilist people , this is also the retry path
+    # Check for a previously committed booking before processing the offer.
 
     with connection.cursor() as cursor:
         cursor.execute(
@@ -1931,9 +1802,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         existing_appointment = cursor.fetchone()
 
     if existing_appointment:
-        remove_all_waitlist_entries_for_slot(
-            existing_appointment["slot_id"]
-        )
+        remove_accepted_waitlist_entry(patient_id, offer_id)
         return response(
             200,
             {
@@ -2009,9 +1878,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
 
         if existing_appointment:
             connection.commit()
-            remove_all_waitlist_entries_for_slot(
-                existing_appointment["slot_id"]
-            )
+            remove_accepted_waitlist_entry(patient_id, offer_id)
             return response(
                 200,
                 {
@@ -2120,44 +1987,36 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
             if not consultation_type:
                 raise ApiError(409, "Consultation type is unavailable")
 
-            # Consume this patient's hold and release any other outstanding
-            # holds for this slot before deleting all its waitlist entries.
             cursor.execute(
                 """
                 UPDATE appointment_slot_holds
-                SET status = CASE
-                    WHEN offer_id = %s THEN 'CONSUMED'
-                    ELSE 'RELEASED'
-                END
+                SET status = 'CONSUMED'
                 WHERE slot_id = %s
+                  AND offer_id = %s
+                  AND patient_id = %s
                   AND status = 'ACTIVE'
                 """,
-                (offer_id, slot_id),
+                (slot_id, offer_id, patient_id),
             )
-            if cursor.rowcount != active_hold_count:
+            if cursor.rowcount != 1:
                 raise ApiError(409, "The slot offers changed; please retry")
 
             cursor.execute(
                 """
                 UPDATE appointment_slot
                 SET status = CASE
-                        WHEN booked_count + held_count - %s + 1 >= capacity
+                        WHEN booked_count + held_count >= capacity
                             THEN 'FULL'
                         ELSE 'AVAILABLE'
                     END,
-                    held_count = held_count - %s,
+                    held_count = held_count - 1,
                     booked_count = booked_count + 1,
                     version = version + 1
                 WHERE slot_id = %s
-                  AND held_count >= %s
+                  AND held_count > 0
                   AND booked_count + held_count <= capacity
                 """,
-                (
-                    active_hold_count,
-                    active_hold_count,
-                    slot_id,
-                    active_hold_count,
-                ),
+                (slot_id,),
             )
             if cursor.rowcount != 1:
                 raise ApiError(409, "The reserved seat could not be confirmed")
@@ -2222,9 +2081,7 @@ def accept_waitlist_offer(connection, patient_id, offer_id):
         metrics.append(utilization)
     emit_metrics(metrics)
 
-    # This removes the accepted patient's entry and every other waitlist
-    # entry for the slot, decrementing each affected patient's counters.
-    remove_all_waitlist_entries_for_slot(slot_id)
+    remove_accepted_waitlist_entry(patient_id, offer_id)
 
     return response(
         201,
