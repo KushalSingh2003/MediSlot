@@ -1,0 +1,7 @@
+# Use this workspace to collaborate
+workspace:
+  id: 7d90c0a8-c3bf-4e76-92ae-8397f9de85c8
+
+localResources:
+  collections:
+    - ../MediSlot.postman_collection.json

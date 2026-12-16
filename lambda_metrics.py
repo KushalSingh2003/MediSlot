@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 cloudwatch = boto3.client("cloudwatch")
 
 
+# buidling a metric
 def metric_datum(name, value=1, unit="Count", dimensions=None):
     datum = {
         "MetricName": name,

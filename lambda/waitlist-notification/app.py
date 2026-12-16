@@ -42,7 +42,7 @@ def claim_notification_delivery(offer_id):
     table = get_notification_delivery_table()
     now = int(time.time())
     claim_token = str(uuid.uuid4())
-    # making sure that no other process is trying to send the notification for the same offer at the same time, if yes then we will skip sending the notification and return None
+    # making sure that no other 
     item = {
         "offer_id": str(offer_id),
         "status": "IN_PROGRESS",

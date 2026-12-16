@@ -1950,13 +1950,34 @@
       <script>
         const form = document.getElementById("templateForm");
         const button = document.getElementById("continueButton");
+        const hasActiveConsultationType =
+          {{ has_active_consultation_type|tojson }};
+        const consultationTypesCheckFailed =
+          {{ consultation_types_check_failed|tojson }};
+
         if (form && button) {
-          form.addEventListener("submit", () => {
-            button.disabled = true;
-            button.innerHTML =
-              '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>' +
-              "Saving selection…";
-          });
+          if (!hasActiveConsultationType) {
+            const message = consultationTypesCheckFailed
+              ? "Could not verify an active consultation type. Please reload and try again."
+              : "Please select a consultation type before selecting shifts.";
+            const blockShiftSelection = (event) => {
+              event.preventDefault();
+              window.alert(message);
+            };
+
+            form.querySelectorAll('input[name="template_id"]').forEach((input) => {
+              input.addEventListener("click", blockShiftSelection);
+            });
+            button.addEventListener("click", blockShiftSelection);
+            form.addEventListener("submit", blockShiftSelection);
+          } else {
+            form.addEventListener("submit", () => {
+              button.disabled = true;
+              button.innerHTML =
+                '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>' +
+                "Saving selection…";
+            });
+          }
         }
       </script>
     {% else %}

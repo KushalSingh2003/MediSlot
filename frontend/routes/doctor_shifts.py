@@ -104,11 +104,53 @@ def index():
             "danger",
         )
 
+    has_active_consultation_type = False
+    consultation_types_check_failed = False
+    if not shifts:
+        consultation_types_response = APIClient.request(
+            "GET",
+            "/doctors/me/consultation-types",
+        )
+
+        if consultation_types_response.status_code == 200:
+            try:
+                consultation_types_payload = consultation_types_response.json()
+            except ValueError:
+                consultation_types_payload = None
+
+            consultation_types = (
+                consultation_types_payload.get("consultationTypes")
+                if isinstance(consultation_types_payload, dict)
+                else None
+            )
+            if isinstance(consultation_types, list):
+                has_active_consultation_type = any(
+                    isinstance(item, dict) and item.get("active") is True
+                    for item in consultation_types
+                )
+            else:
+                consultation_types_check_failed = True
+                flash(
+                    "The consultation types API returned an unexpected response.",
+                    "danger",
+                )
+        else:
+            consultation_types_check_failed = True
+            flash(
+                _response_message(
+                    consultation_types_response,
+                    "Unable to verify your active consultation types.",
+                ),
+                "danger",
+            )
+
     return render_template(
         "doctor_shifts.html",
         templates=templates,
         shifts=shifts,
         has_shifts=bool(shifts),
+        has_active_consultation_type=has_active_consultation_type,
+        consultation_types_check_failed=consultation_types_check_failed,
         start_date=start_date.isoformat(),
         end_date=end_date.isoformat(),
     )
@@ -140,7 +182,7 @@ def select_template():
         )
     elif api_response.status_code == 409:
         data = api_response.json()
-        if data.get("code"=="CONSULTATION_TYPE_REQUIRED"):
+        if data.get("code") == "CONSULTATION_TYPE_REQUIRED":
             flash(
                 "You must have an active consultation type to select a shift template.",
                 "danger",
