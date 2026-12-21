@@ -1462,8 +1462,7 @@
 
 
                 <form method="POST"
-                      action="{{ url_for('blackouts.add_blackout') }}"
-                      onsubmit="return confirmBlackout();">
+                      action="{{ url_for('blackouts.add_blackout') }}">
 
                     <div class="form-group">
 
@@ -1662,25 +1661,6 @@
 
 
 <script>
-
-    function confirmBlackout() {
-
-        const selectedDate =
-            document.getElementById("blackoutDate").value;
-
-        if (!selectedDate) {
-            alert("Please select a blackout date.");
-            return false;
-        }
-
-        return confirm(
-            "Are you sure you want to block " +
-            selectedDate +
-            "?\n\nAll generated slots for this date will be closed, " +
-            "and associated booked appointments will be cancelled."
-        );
-    }
-
 
     function confirmDelete() {
 

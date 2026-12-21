@@ -687,9 +687,28 @@ def get_doctors_with_shifts(cursor, doctor_id=None):
             """
             SELECT DISTINCT d.doctor_id
             FROM doctor d
-            INNER JOIN doctor_shift ds
-                ON ds.doctor_id = d.doctor_id
             WHERE d.doctor_id = %s
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM doctor_schedule_shift dynamic_shift
+                      WHERE dynamic_shift.doctor_id = d.doctor_id
+                        AND dynamic_shift.is_active = TRUE
+                        AND dynamic_shift.is_deleted = FALSE
+                  )
+                  OR (
+                      NOT EXISTS (
+                          SELECT 1
+                          FROM doctor_schedule_shift dynamic_shift
+                          WHERE dynamic_shift.doctor_id = d.doctor_id
+                      )
+                      AND EXISTS (
+                          SELECT 1
+                          FROM doctor_shift legacy_shift
+                          WHERE legacy_shift.doctor_id = d.doctor_id
+                      )
+                  )
+              )
             """,
             (doctor_id,),
         )
@@ -704,8 +723,25 @@ def get_doctors_with_shifts(cursor, doctor_id=None):
             """
             SELECT DISTINCT d.doctor_id
             FROM doctor d
-            INNER JOIN doctor_shift ds
-                ON ds.doctor_id = d.doctor_id
+            WHERE EXISTS (
+                SELECT 1
+                FROM doctor_schedule_shift dynamic_shift
+                WHERE dynamic_shift.doctor_id = d.doctor_id
+                  AND dynamic_shift.is_active = TRUE
+                  AND dynamic_shift.is_deleted = FALSE
+            )
+            OR (
+                NOT EXISTS (
+                    SELECT 1
+                    FROM doctor_schedule_shift dynamic_shift
+                    WHERE dynamic_shift.doctor_id = d.doctor_id
+                )
+                AND EXISTS (
+                    SELECT 1
+                    FROM doctor_shift legacy_shift
+                    WHERE legacy_shift.doctor_id = d.doctor_id
+                )
+            )
             ORDER BY d.doctor_id
             """
         )
@@ -749,10 +785,135 @@ def get_doctor_weekly_shift(cursor, doctor_id):
 
     cursor.execute(
         """
+        SELECT COUNT(*) AS shift_count
+        FROM doctor_schedule_shift
+        WHERE doctor_id = %s
+        """,
+        (doctor_id,),
+    )
+    has_dynamic_schedule = cursor.fetchone()["shift_count"] > 0
+
+    cursor.execute(
+        """
         SELECT
+            schedule_shift_id,
             day_of_week,
             start_time,
-            end_time
+            end_time,
+            is_active,
+            is_deleted,
+            schedule_version
+        FROM doctor_schedule_shift
+        WHERE doctor_id = %s
+        ORDER BY day_of_week, start_time, schedule_shift_id
+        FOR UPDATE
+        """,
+        (doctor_id,),
+    )
+    all_dynamic_rows = cursor.fetchall()
+    dynamic_rows = [
+        row
+        for row in all_dynamic_rows
+        if row["is_active"] and not row["is_deleted"]
+    ]
+    shifts = {}
+
+    if has_dynamic_schedule:
+        if not dynamic_rows:
+            return shifts
+
+        shift_ids = [row["schedule_shift_id"] for row in dynamic_rows]
+        placeholders = ", ".join(["%s"] * len(shift_ids))
+        cursor.execute(
+            f"""
+            SELECT
+                link.schedule_shift_id,
+                dct.consultation_type_id,
+                dct.capacity,
+                ct.duration_min,
+                ct.name
+            FROM doctor_schedule_shift_consultation_type link
+            INNER JOIN doctor_consultation_type dct
+                ON dct.consultation_type_id = link.consultation_type_id
+               AND dct.doctor_id = %s
+               AND dct.active = TRUE
+            INNER JOIN consultation_type ct
+                ON ct.id = link.consultation_type_id
+            WHERE link.schedule_shift_id IN ({placeholders})
+            ORDER BY link.schedule_shift_id, link.sort_order,
+                     link.consultation_type_id
+            """,
+            (doctor_id, *shift_ids),
+        )
+        types_by_shift = {}
+        for row in cursor.fetchall():
+            duration_decimal = Decimal(str(row["duration_min"]))
+            duration_seconds_decimal = duration_decimal * Decimal("60")
+            if (
+                not duration_decimal.is_finite()
+                or duration_decimal <= 0
+                or duration_seconds_decimal
+                != duration_seconds_decimal.to_integral_value()
+            ):
+                raise RuntimeError(
+                    "Invalid consultation duration for doctor shift. "
+                    f"Doctor={doctor_id}, "
+                    f"Shift={row['schedule_shift_id']}, "
+                    f"ConsultationType={row['consultation_type_id']}"
+                )
+            capacity = int(row["capacity"])
+            if capacity <= 0:
+                raise RuntimeError(
+                    "Invalid consultation capacity for doctor shift. "
+                    f"Doctor={doctor_id}, "
+                    f"Shift={row['schedule_shift_id']}, "
+                    f"ConsultationType={row['consultation_type_id']}"
+                )
+            types_by_shift.setdefault(
+                row["schedule_shift_id"], []
+            ).append({
+                "consultation_type_id": int(row["consultation_type_id"]),
+                "duration_seconds": int(duration_seconds_decimal),
+                "capacity": capacity,
+                "name": row["name"],
+            })
+
+        for row in dynamic_rows:
+            day_of_week = int(row["day_of_week"])
+            start_time = normalize_time(row["start_time"])
+            end_time = normalize_time(row["end_time"])
+            if start_time >= end_time:
+                raise RuntimeError(
+                    f"Invalid shift timings for doctor_id={doctor_id}, "
+                    f"shift_id={row['schedule_shift_id']}"
+                )
+            assigned_types = types_by_shift.get(
+                row["schedule_shift_id"], []
+            )
+            if not assigned_types:
+                logger.warning(
+                    "Active shift has no active consultation types. "
+                    "Doctor=%s Shift=%s",
+                    doctor_id,
+                    row["schedule_shift_id"],
+                )
+                continue
+            shifts.setdefault(day_of_week, []).append({
+                "schedule_shift_id": int(row["schedule_shift_id"]),
+                "schedule_version": int(row["schedule_version"]),
+                "start_time": start_time,
+                "end_time": end_time,
+                "consultation_types": assigned_types,
+                "legacy": False,
+            })
+
+        return shifts
+
+    # Keep schedules created before the dynamic-shift feature operational
+    # until the doctor creates their first dynamic shift.
+    cursor.execute(
+        """
+        SELECT day_of_week, start_time, end_time
         FROM doctor_shift
         WHERE doctor_id = %s
         ORDER BY day_of_week
@@ -760,50 +921,29 @@ def get_doctor_weekly_shift(cursor, doctor_id):
         """,
         (doctor_id,),
     )
-
-    rows = cursor.fetchall()
-
-    shifts = {}
-
-    for row in rows:
-
+    for row in cursor.fetchall():
         day_of_week = int(row["day_of_week"])
-
-        start_time = normalize_time(
-            row["start_time"]
-        )
-
-        end_time = normalize_time(
-            row["end_time"]
-        )
-
+        start_time = normalize_time(row["start_time"])
+        end_time = normalize_time(row["end_time"])
         if start_time >= end_time:
             raise RuntimeError(
-                f"Invalid shift timings for doctor_id={doctor_id}, "
-                f"day_of_week={day_of_week}, "
-                f"start_time={start_time}, "
-                f"end_time={end_time}"
+                f"Invalid legacy shift timings for doctor_id={doctor_id}, "
+                f"day_of_week={day_of_week}"
             )
-
-        shifts[day_of_week] = {
+        shifts.setdefault(day_of_week, []).append({
+            "schedule_shift_id": 0,
+            "schedule_version": 0,
             "start_time": start_time,
             "end_time": end_time,
-        }
-
-        logger.info(
-            "Doctor=%s Day=%s Start=%s End=%s",
-            doctor_id,
-            day_of_week,
-            start_time,
-            end_time,
-        )
+            "consultation_types": None,
+            "legacy": True,
+        })
 
     if not shifts:
         logger.warning(
-            "No saved weekly shifts found for doctor_id=%s",
+            "No saved shifts found for doctor_id=%s",
             doctor_id,
         )
-
     return shifts
 
 
@@ -1006,7 +1146,9 @@ def delete_unbooked_slots(cursor, doctor_id, slot_date):
         FROM appointment_slot s
         WHERE s.doctor_id = %s
           AND s.slot_date = %s
+          AND s.status = 'AVAILABLE'
           AND s.booked_count = 0
+          AND s.held_count = 0
           AND NOT EXISTS (
               SELECT 1
               FROM appointments a
@@ -1132,6 +1274,8 @@ def generate_day_slots(
 
         generated_slots.append({
             "doctor_id": doctor_id,
+            "schedule_shift_id": shift["schedule_shift_id"],
+            "schedule_version": shift["schedule_version"],
             "consultation_type_id":
                 consultation_type["consultation_type_id"],
             "slot_date": slot_date,
@@ -1175,6 +1319,8 @@ def insert_generated_slots(
             """
             INSERT IGNORE INTO appointment_slot (
                 doctor_id,
+                schedule_shift_id,
+                schedule_version,
                 consultation_type_id,
                 slot_date,
                 start_time,
@@ -1185,12 +1331,14 @@ def insert_generated_slots(
                 hold_expires_at
             )
             VALUES (
-                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s,
                 'AVAILABLE', %s, 0, NULL
             )
             """,
             (
                 doctor_id,
+                slot["schedule_shift_id"],
+                slot["schedule_version"],
                 slot["consultation_type_id"],
                 slot["slot_date"],
                 slot["start_time"],
@@ -1253,12 +1401,15 @@ def materialize_doctor_slots(
                 doctor_id,
             )
 
-            consultation_types = (
-                get_doctor_consultation_types(
-                    cursor,
-                    doctor_id,
+            legacy_consultation_types = []
+            if any(
+                shift["legacy"]
+                for day_shifts in weekly_shifts.values()
+                for shift in day_shifts
+            ):
+                legacy_consultation_types = (
+                    get_doctor_consultation_types(cursor, doctor_id)
                 )
-            )
 
             blackout_dates = get_blackout_dates(
                 cursor,
@@ -1309,11 +1460,11 @@ def materialize_doctor_slots(
 
                 weekday_number = current_date.isoweekday()
 
-                shift = weekly_shifts.get(
+                day_shifts = weekly_shifts.get(
                     weekday_number
                 )
 
-                if not shift:
+                if not day_shifts:
 
                     logger.info(
                         "No working shift for this weekday. "
@@ -1327,12 +1478,21 @@ def materialize_doctor_slots(
 
                     continue
 
-                generated_slots = generate_day_slots(
-                    slot_date=current_date,
-                    shift=shift,
-                    consultation_types=consultation_types,
-                    doctor_id=doctor_id,
-                )
+                generated_slots = []
+                for shift in day_shifts:
+                    consultation_types = (
+                        legacy_consultation_types
+                        if shift["legacy"]
+                        else shift["consultation_types"]
+                    )
+                    generated_slots.extend(
+                        generate_day_slots(
+                            slot_date=current_date,
+                            shift=shift,
+                            consultation_types=consultation_types,
+                            doctor_id=doctor_id,
+                        )
+                    )
 
                 inserted = insert_generated_slots(
                     cursor,

@@ -192,6 +192,50 @@ CREATE TABLE IF NOT EXISTS doctor_consultation_type (
     FOREIGN KEY (consultation_type_id) REFERENCES consultation_type(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS doctor_schedule_shift (
+    schedule_shift_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    doctor_id         VARCHAR(36) NOT NULL,
+    day_of_week       TINYINT NOT NULL,
+    start_time        TIME NOT NULL,
+    end_time          TIME NOT NULL,
+    is_active         BOOLEAN NOT NULL DEFAULT TRUE,
+    is_deleted        BOOLEAN NOT NULL DEFAULT FALSE,
+    schedule_version  BIGINT UNSIGNED NOT NULL DEFAULT 1,
+    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                      ON UPDATE CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_schedule_shift_doctor
+        FOREIGN KEY (doctor_id) REFERENCES doctor(doctor_id)
+        ON DELETE CASCADE,
+
+    CONSTRAINT chk_schedule_shift_day
+        CHECK (day_of_week BETWEEN 1 AND 7),
+
+    CONSTRAINT chk_schedule_shift_time
+        CHECK (end_time > start_time),
+
+    INDEX idx_schedule_shift_doctor_day
+        (doctor_id, day_of_week, is_deleted, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS doctor_schedule_shift_consultation_type (
+    schedule_shift_id   BIGINT NOT NULL,
+    consultation_type_id INT NOT NULL,
+    sort_order          INT NOT NULL DEFAULT 0,
+
+    PRIMARY KEY (schedule_shift_id, consultation_type_id),
+
+    CONSTRAINT fk_schedule_shift_type_shift
+        FOREIGN KEY (schedule_shift_id)
+        REFERENCES doctor_schedule_shift(schedule_shift_id)
+        ON DELETE CASCADE,
+
+    CONSTRAINT fk_schedule_shift_type_consultation
+        FOREIGN KEY (consultation_type_id)
+        REFERENCES consultation_type(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 
 CREATE TABLE IF NOT EXISTS template_consultation_rule (
     rule_id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -244,6 +288,8 @@ CREATE TABLE IF NOT EXISTS patients (
 CREATE TABLE IF NOT EXISTS appointment_slot (
     slot_id BIGINT AUTO_INCREMENT PRIMARY KEY,
     doctor_id VARCHAR(36) NOT NULL,
+    schedule_shift_id BIGINT NOT NULL DEFAULT 0,
+    schedule_version BIGINT UNSIGNED NOT NULL DEFAULT 0,
     consultation_type_id INT NOT NULL,
     slot_date DATE NOT NULL,
     start_time TIME NOT NULL,
@@ -275,10 +321,20 @@ CREATE TABLE IF NOT EXISTS appointment_slot (
             AND booked_count + held_count <= capacity
         ),
 
-    UNIQUE (doctor_id, slot_date, start_time, end_time),
+    CONSTRAINT uq_slot_schedule_revision
+        UNIQUE (
+            doctor_id,
+            slot_date,
+            start_time,
+            end_time,
+            schedule_shift_id,
+            schedule_version
+        ),
 
     INDEX idx_slot_availability
-        (doctor_id, slot_date, status)  
+        (doctor_id, slot_date, status),
+    INDEX idx_slot_schedule_shift
+        (schedule_shift_id, schedule_version, slot_date, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS appointment_slot_holds (

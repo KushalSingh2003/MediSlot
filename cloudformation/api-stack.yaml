@@ -999,6 +999,24 @@ Resources:
               Fn::ImportValue:
                 Fn::Sub: '${ProjectName}-${Env}-application-DoctorSlotCancellationFunctionArn'
 
+  DoctorSlotCancellationGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref DoctorSlotIdResource
+      HttpMethod: GET
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+          - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+          - LambdaArn:
+              Fn::ImportValue:
+                Fn::Sub: '${ProjectName}-${Env}-application-DoctorSlotCancellationFunctionArn'
+
   AppointmentOutcomePostMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -1318,6 +1336,13 @@ Resources:
       ParentId: !Ref DoctorShiftsResource
       PathPart: '{shiftId}'
 
+  DoctorShiftsPreviewResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ParentId: !Ref DoctorShiftsResource
+      PathPart: preview
+
 
 
   # --------------------------------------------------
@@ -1482,7 +1507,44 @@ Resources:
             - LambdaArn:
                 Fn::ImportValue:
                   Fn::Sub: '${ProjectName}-${Env}-application-DoctorShiftsFunctionArn'
-    # DELETE /admin/slot-templates/{templateId}
+
+  DoctorShiftDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref DoctorShiftIdResource
+      HttpMethod: DELETE
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+            - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+            - LambdaArn:
+                Fn::ImportValue:
+                  Fn::Sub: '${ProjectName}-${Env}-application-DoctorShiftsFunctionArn'
+
+  DoctorShiftsPreviewPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref MediSlotApi
+      ResourceId: !Ref DoctorShiftsPreviewResource
+      HttpMethod: POST
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref LambdaAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Sub:
+            - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations'
+            - LambdaArn:
+                Fn::ImportValue:
+                  Fn::Sub: '${ProjectName}-${Env}-application-DoctorShiftsFunctionArn'
+
+  # DELETE /admin/slot-templates/{templateId}
   DoctorShiftsDeleteMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -1540,6 +1602,7 @@ Resources:
     - DoctorScheduleGetMethod
     - DoctorAppointmentsGetMethod
     - DoctorSlotCancellationDeleteMethod
+    - DoctorSlotCancellationGetMethod
     - AppointmentOutcomePostMethod
     - DoctorConsultationTypesPublicGetMethod
     - DoctorPhotoGetMethod
@@ -1550,6 +1613,8 @@ Resources:
     - DoctorShiftsPostMethod
     - DoctorShiftsGetMethod
     - DoctorShiftGetMethod
+    - DoctorShiftDeleteMethod
+    - DoctorShiftsPreviewPostMethod
     - DoctorShiftsDeleteMethod
     - PatientAppointmentsPostMethod
     - PatientAppointmentsGetMethod

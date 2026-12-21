@@ -72,6 +72,86 @@ def load_schema():
     return schema_path.read_text(encoding="utf-8")
 
 
+def upgrade_dynamic_schedule_schema(connection):
+    """Apply additive schedule columns and revise slot uniqueness without backfilling data."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = DATABASE()
+              AND table_name = 'appointment_slot'
+            """
+        )
+        columns = {row["column_name"] for row in cursor.fetchall()}
+
+        if "schedule_shift_id" not in columns:
+            cursor.execute(
+                """
+                ALTER TABLE appointment_slot
+                ADD COLUMN schedule_shift_id BIGINT NOT NULL DEFAULT 0
+                    AFTER doctor_id
+                """
+            )
+
+        if "schedule_version" not in columns:
+            cursor.execute(
+                """
+                ALTER TABLE appointment_slot
+                ADD COLUMN schedule_version BIGINT UNSIGNED NOT NULL
+                    DEFAULT 0 AFTER schedule_shift_id
+                """
+            )
+
+        cursor.execute(
+            """
+            SELECT
+                index_name,
+                GROUP_CONCAT(column_name ORDER BY seq_in_index) AS columns_in_index
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE()
+              AND table_name = 'appointment_slot'
+              AND non_unique = 0
+            GROUP BY index_name
+            """
+        )
+        for index in cursor.fetchall():
+            indexed_columns = (index["columns_in_index"] or "").split(",")
+            if indexed_columns == [
+                "doctor_id",
+                "slot_date",
+                "start_time",
+                "end_time",
+            ]:
+                index_name = index["index_name"].replace("`", "``")
+                cursor.execute(
+                    f"ALTER TABLE appointment_slot DROP INDEX `{index_name}`"
+                )
+
+        cursor.execute(
+            """
+            SELECT COUNT(*) AS n
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE()
+              AND table_name = 'appointment_slot'
+              AND index_name = 'uq_slot_schedule_revision'
+            """
+        )
+        if cursor.fetchone()["n"] == 0:
+            cursor.execute(
+                """
+                CREATE UNIQUE INDEX uq_slot_schedule_revision
+                ON appointment_slot (
+                    doctor_id,
+                    slot_date,
+                    start_time,
+                    end_time,
+                    schedule_shift_id,
+                    schedule_version
+                )
+                """
+            )
+
 def lambda_handler(event, context):
     connection = None
 
@@ -95,6 +175,7 @@ def lambda_handler(event, context):
                     logger.exception(e)
                     raise
 
+        upgrade_dynamic_schedule_schema(connection)
 
         # Waitlist offer seat reservations: additive and safe for existing databases.
         with connection.cursor() as cursor:

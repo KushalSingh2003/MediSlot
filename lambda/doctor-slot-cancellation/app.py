@@ -80,7 +80,7 @@ def response(status_code, body):
             "Content-Type": "application/json",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "Content-Type,Authorization",
-            "Access-Control-Allow-Methods": "DELETE,OPTIONS"
+            "Access-Control-Allow-Methods": "GET,DELETE,OPTIONS"
         },
         "body": json.dumps(body, default=json_serializer)
     }
@@ -514,7 +514,113 @@ def publish_slot_cancellation_notification(
 # CANCEL SLOT
 # =========================================================
 
-def cancel_doctor_slot(doctor_id, slot_id, request_id):
+def preview_doctor_slot(doctor_id, slot_id):
+    connection = None
+    try:
+        connection = get_db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    slot_id,
+                    slot_date,
+                    start_time,
+                    end_time,
+                    status,
+                    capacity,
+                    booked_count,
+                    held_count
+                FROM appointment_slot
+                WHERE slot_id = %s
+                  AND doctor_id = %s
+                """,
+                (slot_id, doctor_id),
+            )
+            slot = cursor.fetchone()
+            if not slot:
+                return {
+                    "success": False,
+                    "statusCode": 404,
+                    "message": "Slot not found for this doctor.",
+                }
+
+            cursor.execute(
+                """
+                SELECT
+                    a.appointment_id,
+                    a.patient_id,
+                    p.name AS patient_name,
+                    a.amount
+                FROM appointments a
+                INNER JOIN patients p
+                    ON p.patient_id = a.patient_id
+                WHERE a.slot_id = %s
+                  AND a.status = 'BOOKED'
+                ORDER BY a.appointment_id
+                """,
+                (slot_id,),
+            )
+            appointments = cursor.fetchall()
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS n
+                FROM appointment_slot_holds
+                WHERE slot_id = %s
+                  AND status = 'ACTIVE'
+                """,
+                (slot_id,),
+            )
+            active_holds = int(cursor.fetchone()["n"])
+
+        waitlist_entries = query_all_waitlist_entries(slot_id)
+        active_waitlist_entries = [
+            entry
+            for entry in waitlist_entries
+            if str(entry.get("status", "")).upper()
+            in ACTIVE_WAITLIST_STATUSES
+        ]
+        return {
+            "success": True,
+            "statusCode": 200,
+            "slot": {
+                "slotId": slot["slot_id"],
+                "date": slot["slot_date"],
+                "startTime": slot["start_time"],
+                "endTime": slot["end_time"],
+                "status": slot["status"],
+                "capacity": slot["capacity"],
+            },
+            "appointments": [
+                {
+                    "appointmentId": row["appointment_id"],
+                    "patientId": row["patient_id"],
+                    "patientName": row["patient_name"],
+                    "amount": row["amount"],
+                }
+                for row in appointments
+            ],
+            "appointmentIds": [
+                row["appointment_id"] for row in appointments
+            ],
+            "holds": {"active": active_holds},
+            "waitlist": {
+                "active": len(active_waitlist_entries),
+                "entries": len(waitlist_entries),
+            },
+        }
+    finally:
+        if connection:
+            connection.close()
+
+
+def cancel_doctor_slot(
+    doctor_id,
+    slot_id,
+    request_id,
+    expected_appointment_ids=None,
+    expected_active_holds=None,
+):
     """
     Cancel a doctor's slot and booked appointments in one MySQL transaction.
     Release SQL holds in that same transaction, then clean DynamoDB waitlist
@@ -596,6 +702,24 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
 
             booked_appointments = cursor.fetchall()
 
+            if expected_appointment_ids is not None:
+                current_ids = sorted(
+                    int(row["appointment_id"])
+                    for row in booked_appointments
+                )
+                if current_ids != sorted(expected_appointment_ids):
+                    connection.rollback()
+                    return {
+                        "success": False,
+                        "statusCode": 409,
+                        "code": "SLOT_IMPACT_CHANGED",
+                        "message": (
+                            "Appointments changed after the preview. "
+                            "Review the updated impact before confirming."
+                        ),
+                        "appointmentIds": current_ids,
+                    }
+
             # ---------------------------------------------
             # STEP 4: CLOSE THE SLOT
             # ---------------------------------------------
@@ -660,6 +784,25 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
 
             active_holds = cursor.fetchall()
             holds_released = len(active_holds)
+            if (
+                expected_active_holds is not None
+                and holds_released != expected_active_holds
+            ):
+                connection.rollback()
+                return {
+                    "success": False,
+                    "statusCode": 409,
+                    "code": "SLOT_IMPACT_CHANGED",
+                    "message": (
+                        "Active holds changed after the preview. "
+                        "Review the updated impact before confirming."
+                    ),
+                    "appointmentIds": [
+                        int(row["appointment_id"])
+                        for row in booked_appointments
+                    ],
+                    "activeHolds": holds_released,
+                }
 
             if holds_released:
                 cursor.execute(
@@ -766,13 +909,17 @@ def cancel_doctor_slot(doctor_id, slot_id, request_id):
 
         refund_recorded = len(refund_results)
         cleanup_complete = waitlist_cleanup["cleanupComplete"]
-        notification = publish_slot_cancellation_notification(
-            doctor_id,
-            slot,
-            cancelled_count,
-            holds_released,
-            cleanup_complete,
-            request_id
+        notification = (
+            {"status": "SKIPPED", "reason": "Slot was already closed"}
+            if was_already_closed
+            else publish_slot_cancellation_notification(
+                doctor_id,
+                slot,
+                cancelled_count,
+                holds_released,
+                cleanup_complete,
+                request_id
+            )
         )
 
         if cleanup_complete:
@@ -856,7 +1003,7 @@ def lambda_handler(event, context):
         if http_method == "OPTIONS":
             return response(200, {"message": "OK"})
 
-        if http_method != "DELETE":
+        if http_method not in {"GET", "DELETE"}:
 
             return response(405, {
                 "message": "Method not allowed."
@@ -945,6 +1092,52 @@ def lambda_handler(event, context):
             request_id
         )
 
+        if http_method == "GET":
+            result = preview_doctor_slot(doctor_id, slot_id)
+            status_code = result.pop("statusCode")
+            return response(status_code, result)
+
+        try:
+            body = json.loads(event.get("body") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return response(400, {"message": "Invalid JSON request body."})
+        if not isinstance(body, dict) or body.get("confirmed") is not True:
+            return response(
+                400,
+                {"message": "Explicit confirmation is required to cancel a slot."},
+            )
+        expected_appointment_ids = body.get("expectedAppointmentIds")
+        if not isinstance(expected_appointment_ids, list):
+            return response(
+                400,
+                {"message": "expectedAppointmentIds must be an array."},
+            )
+        try:
+            expected_appointment_ids = [
+                int(appointment_id)
+                for appointment_id in expected_appointment_ids
+            ]
+        except (TypeError, ValueError):
+            return response(
+                400,
+                {"message": "expectedAppointmentIds must contain integers."},
+            )
+        if any(appointment_id <= 0 for appointment_id in expected_appointment_ids):
+            return response(
+                400,
+                {"message": "expectedAppointmentIds must contain positive integers."},
+            )
+        expected_active_holds = body.get("expectedActiveHolds")
+        if (
+            isinstance(expected_active_holds, bool)
+            or not isinstance(expected_active_holds, int)
+            or expected_active_holds < 0
+        ):
+            return response(
+                400,
+                {"message": "expectedActiveHolds must be a non-negative integer."},
+            )
+
         # ---------------------------------------------
         # STEP 5: CANCEL SLOT
         # ---------------------------------------------
@@ -952,7 +1145,9 @@ def lambda_handler(event, context):
         result = cancel_doctor_slot(
             doctor_id,
             slot_id,
-            request_id
+            request_id,
+            expected_appointment_ids,
+            expected_active_holds,
         )
 
         status_code = result.pop("statusCode")

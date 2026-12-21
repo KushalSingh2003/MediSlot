@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 import boto3
 import pymysql
@@ -528,8 +528,894 @@ def delete_doctor_weekly_shifts(cursor, doctor_id):
     return cursor.rowcount
 
 
+def parse_dynamic_shift_body(event):
+    raw_body = event.get("body")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        raise InvalidRequestError("Request body must be a JSON object")
+
+    try:
+        body = json.loads(raw_body)
+    except json.JSONDecodeError as exc:
+        raise InvalidRequestError("Request body must contain valid JSON") from exc
+
+    if not isinstance(body, dict):
+        raise InvalidRequestError("Request body must be a JSON object")
+
+    allowed_fields = {
+        "dayOfWeek",
+        "startTime",
+        "endTime",
+        "consultationTypeIds",
+        "isActive",
+        "action",
+        "shiftId",
+    }
+    unexpected_fields = set(body) - allowed_fields
+    if unexpected_fields:
+        raise InvalidRequestError(
+            "Unsupported field(s): " + ", ".join(sorted(unexpected_fields))
+        )
+
+    day_of_week = body.get("dayOfWeek")
+    if isinstance(day_of_week, bool) or not isinstance(day_of_week, int):
+        raise InvalidRequestError("dayOfWeek must be an integer from 1 to 7")
+    if day_of_week not in range(1, 8):
+        raise InvalidRequestError("dayOfWeek must be an integer from 1 to 7")
+
+    times = []
+    for field in ("startTime", "endTime"):
+        value = body.get(field)
+        if not isinstance(value, str):
+            raise InvalidRequestError(f"{field} must use HH:MM format")
+        try:
+            parsed = time.fromisoformat(value)
+        except ValueError as exc:
+            raise InvalidRequestError(f"{field} must use HH:MM format") from exc
+        if parsed.second or parsed.microsecond or parsed.tzinfo:
+            raise InvalidRequestError(f"{field} must use HH:MM format")
+        times.append(parsed)
+
+    start_time, end_time = times
+    if end_time <= start_time:
+        raise InvalidRequestError("endTime must be later than startTime")
+
+    type_ids = body.get("consultationTypeIds")
+    if not isinstance(type_ids, list) or not type_ids:
+        raise InvalidRequestError(
+            "Select at least one active consultation type"
+        )
+
+    normalized_type_ids = []
+    for type_id in type_ids:
+        if isinstance(type_id, bool) or not isinstance(type_id, int) or type_id <= 0:
+            raise InvalidRequestError(
+                "consultationTypeIds must contain positive integers"
+            )
+        if type_id not in normalized_type_ids:
+            normalized_type_ids.append(type_id)
+
+    is_active = body.get("isActive", True)
+    if not isinstance(is_active, bool):
+        raise InvalidRequestError("isActive must be a boolean")
+
+    return {
+        "day_of_week": day_of_week,
+        "start_time": start_time,
+        "end_time": end_time,
+        "consultation_type_ids": normalized_type_ids,
+        "is_active": is_active,
+    }
+
+
+def parse_shift_id(event):
+    path_parameters = event.get("pathParameters") or {}
+    raw_shift_id = path_parameters.get("shiftId")
+    try:
+        shift_id = int(raw_shift_id)
+    except (TypeError, ValueError) as exc:
+        raise InvalidRequestError("shiftId must be a positive integer") from exc
+    if shift_id <= 0:
+        raise InvalidRequestError("shiftId must be a positive integer")
+    return shift_id
+
+
+def validate_shift_types(cursor, doctor_id, type_ids):
+    placeholders = ", ".join(["%s"] * len(type_ids))
+    cursor.execute(
+        f"""
+        SELECT consultation_type_id
+        FROM doctor_consultation_type
+        WHERE doctor_id = %s
+          AND active = TRUE
+          AND consultation_type_id IN ({placeholders})
+        """,
+        (doctor_id, *type_ids),
+    )
+    active_type_ids = {
+        row["consultation_type_id"] for row in cursor.fetchall()
+    }
+    if active_type_ids != set(type_ids):
+        raise InvalidRequestError(
+            "Every selected consultation type must be active for your account"
+        )
+
+
+def validate_shift_overlap(cursor, doctor_id, shift, exclude_shift_id=None):
+    sql = """
+        SELECT schedule_shift_id
+        FROM doctor_schedule_shift
+        WHERE doctor_id = %s
+          AND day_of_week = %s
+          AND is_active = TRUE
+          AND is_deleted = FALSE
+          AND start_time < %s
+          AND end_time > %s
+    """
+    params = [
+        doctor_id,
+        shift["day_of_week"],
+        shift["end_time"],
+        shift["start_time"],
+    ]
+    if exclude_shift_id is not None:
+        sql += " AND schedule_shift_id <> %s"
+        params.append(exclude_shift_id)
+    sql += " LIMIT 1 FOR UPDATE"
+    cursor.execute(sql, tuple(params))
+    if cursor.fetchone():
+        raise InvalidRequestError(
+            "This shift overlaps another active shift on the same day"
+        )
+
+
+def get_shift_impact(cursor, doctor_id, shift_id, schedule_version=None):
+    sql = """
+        SELECT
+            s.slot_id,
+            s.slot_date,
+            s.start_time,
+            s.end_time,
+            s.status,
+            s.booked_count,
+            s.held_count
+        FROM appointment_slot s
+        WHERE s.doctor_id = %s
+          AND s.schedule_shift_id = %s
+          AND s.slot_date >= CURRENT_DATE
+          AND (
+              s.slot_date > CURRENT_DATE
+              OR s.start_time >= CURRENT_TIME
+          )
+          AND s.status <> 'CLOSED'
+    """
+    params = [doctor_id, shift_id]
+    if schedule_version is not None:
+        sql += " AND s.schedule_version = %s"
+        params.append(schedule_version)
+    sql += " ORDER BY s.slot_date, s.start_time, s.slot_id"
+    cursor.execute(sql, tuple(params))
+    slots = cursor.fetchall()
+    if not slots:
+        return []
+
+    slot_ids = [slot["slot_id"] for slot in slots]
+    placeholders = ", ".join(["%s"] * len(slot_ids))
+    cursor.execute(
+        f"""
+        SELECT
+            a.slot_id,
+            a.appointment_id,
+            a.patient_id,
+            p.name AS patient_name
+        FROM appointments a
+        LEFT JOIN patients p ON p.patient_id = a.patient_id
+        WHERE a.slot_id IN ({placeholders})
+          AND a.status = 'BOOKED'
+        ORDER BY a.slot_id, a.appointment_id
+        """,
+        tuple(slot_ids),
+    )
+    appointments_by_slot = {}
+    for appointment in cursor.fetchall():
+        appointments_by_slot.setdefault(
+            appointment["slot_id"], []
+        ).append({
+            "appointmentId": appointment["appointment_id"],
+            "patientId": appointment["patient_id"],
+            "patientName": appointment["patient_name"],
+        })
+
+    for slot in slots:
+        slot["appointments"] = appointments_by_slot.get(slot["slot_id"], [])
+        slot["appointmentIds"] = [
+            appointment["appointmentId"]
+            for appointment in slot["appointments"]
+        ]
+    return slots
+
+
+def get_legacy_slot_impact(cursor, doctor_id):
+    cursor.execute(
+        """
+        SELECT
+            s.slot_id,
+            s.slot_date,
+            s.start_time,
+            s.end_time,
+            s.status,
+            s.booked_count,
+            s.held_count
+        FROM appointment_slot s
+        WHERE s.doctor_id = %s
+          AND s.schedule_shift_id = 0
+          AND s.slot_date >= CURRENT_DATE
+          AND (
+              s.slot_date > CURRENT_DATE
+              OR s.start_time >= CURRENT_TIME
+          )
+          AND s.status <> 'CLOSED'
+        ORDER BY s.slot_date, s.start_time, s.slot_id
+        """,
+        (doctor_id,),
+    )
+    slots = cursor.fetchall()
+    if not slots:
+        return []
+
+    slot_ids = [slot["slot_id"] for slot in slots]
+    placeholders = ", ".join(["%s"] * len(slot_ids))
+    cursor.execute(
+        f"""
+        SELECT
+            a.slot_id,
+            a.appointment_id,
+            a.patient_id,
+            p.name AS patient_name
+        FROM appointments a
+        LEFT JOIN patients p ON p.patient_id = a.patient_id
+        WHERE a.slot_id IN ({placeholders})
+          AND a.status = 'BOOKED'
+        ORDER BY a.slot_id, a.appointment_id
+        """,
+        tuple(slot_ids),
+    )
+    appointments_by_slot = {}
+    for appointment in cursor.fetchall():
+        appointments_by_slot.setdefault(
+            appointment["slot_id"], []
+        ).append({
+            "appointmentId": appointment["appointment_id"],
+            "patientId": appointment["patient_id"],
+            "patientName": appointment["patient_name"],
+        })
+
+    for slot in slots:
+        slot["appointments"] = appointments_by_slot.get(slot["slot_id"], [])
+        slot["appointmentIds"] = [
+            appointment["appointmentId"]
+            for appointment in slot["appointments"]
+        ]
+    return slots
+
+
+def get_dynamic_shift(cursor, doctor_id, shift_id, for_update=False):
+    suffix = " FOR UPDATE" if for_update else ""
+    cursor.execute(
+        """
+        SELECT
+            schedule_shift_id,
+            day_of_week,
+            start_time,
+            end_time,
+            is_active,
+            is_deleted,
+            schedule_version
+        FROM doctor_schedule_shift
+        WHERE schedule_shift_id = %s
+          AND doctor_id = %s
+          AND is_deleted = FALSE
+        """ + suffix,
+        (shift_id, doctor_id),
+    )
+    shift = cursor.fetchone()
+    if not shift:
+        raise LookupError("Shift not found")
+
+    cursor.execute(
+        """
+        SELECT
+            c.consultation_type_id AS id,
+            c.name,
+            c.duration_min AS durationMinutes,
+            dct.capacity
+        FROM doctor_schedule_shift_consultation_type link
+        INNER JOIN consultation_type c
+            ON c.id = link.consultation_type_id
+        INNER JOIN doctor_consultation_type dct
+            ON dct.consultation_type_id = link.consultation_type_id
+           AND dct.doctor_id = %s
+        WHERE link.schedule_shift_id = %s
+        ORDER BY link.sort_order, link.consultation_type_id
+        """,
+        (doctor_id, shift_id),
+    )
+    shift["consultationTypes"] = cursor.fetchall()
+    shift["scheduleShiftId"] = shift.pop("schedule_shift_id")
+    shift["dayOfWeek"] = shift.pop("day_of_week")
+    shift["startTime"] = str(shift.pop("start_time"))
+    shift["endTime"] = str(shift.pop("end_time"))
+    shift["isActive"] = bool(shift.pop("is_active"))
+    shift["isDeleted"] = bool(shift.pop("is_deleted"))
+    shift["scheduleVersion"] = shift.pop("schedule_version")
+    return shift
+
+
+def get_dynamic_shifts(cursor, doctor_id):
+    cursor.execute(
+        """
+        SELECT schedule_shift_id
+        FROM doctor_schedule_shift
+        WHERE doctor_id = %s
+          AND is_deleted = FALSE
+        ORDER BY day_of_week, start_time, schedule_shift_id
+        """,
+        (doctor_id,),
+    )
+    return [
+        get_dynamic_shift(cursor, doctor_id, row["schedule_shift_id"])
+        for row in cursor.fetchall()
+    ]
+
+
+def get_dynamic_shift_occurrences(cursor, doctor_id, start_date, end_date):
+    rules = get_dynamic_shifts(cursor, doctor_id)
+    active_by_day = {}
+    for rule in rules:
+        if rule["isActive"]:
+            active_by_day.setdefault(rule["dayOfWeek"], []).append(rule)
+
+    occurrences = []
+    current_date = start_date
+    while current_date <= end_date:
+        day_number = current_date.isoweekday()
+        for rule in active_by_day.get(day_number, []):
+            occurrences.append({
+                "date": current_date.isoformat(),
+                "day": DAY_NAMES.get(day_number, "Sunday"),
+                "start_time": rule["startTime"],
+                "end_time": rule["endTime"],
+                "schedule_shift_id": rule["scheduleShiftId"],
+                "consultation_types": rule["consultationTypes"],
+            })
+        current_date += timedelta(days=1)
+    return rules, occurrences
+
+
+def validate_dynamic_shift_body(event):
+    shift = parse_dynamic_shift_body(event)
+    return shift
+
+
+def ensure_shift_has_no_open_slots(cursor, doctor_id, shift_id):
+    slots = get_shift_impact(cursor, doctor_id, shift_id)
+    if slots:
+        return response(
+            409,
+            {
+                "code": "SHIFT_IMPACT_REQUIRES_CONFIRMATION",
+                "message": (
+                    "Cancel the affected slots after doctor confirmation "
+                    "before applying this schedule change."
+                ),
+                "affectedSlots": slots,
+            },
+        )
+    return None
+
+
+def save_dynamic_shift(connection, doctor_id, shift):
+    with connection.cursor() as cursor:
+        lock_doctor(cursor, doctor_id)
+        cursor.execute(
+            """
+            SELECT COUNT(*) AS n
+            FROM doctor_schedule_shift
+            WHERE doctor_id = %s
+            """,
+            (doctor_id,),
+        )
+        if cursor.fetchone()["n"] == 0:
+            legacy_slots = get_legacy_slot_impact(cursor, doctor_id)
+            if legacy_slots:
+                return None, response(
+                    409,
+                    {
+                        "code": "SHIFT_IMPACT_REQUIRES_CONFIRMATION",
+                        "message": (
+                            "Cancel the affected legacy slots after doctor "
+                            "confirmation before creating a dynamic schedule."
+                        ),
+                        "affectedSlots": legacy_slots,
+                    },
+                )
+        validate_shift_types(
+            cursor,
+            doctor_id,
+            shift["consultation_type_ids"],
+        )
+        if shift["is_active"]:
+            validate_shift_overlap(cursor, doctor_id, shift)
+
+        cursor.execute(
+            """
+            INSERT INTO doctor_schedule_shift (
+                doctor_id,
+                day_of_week,
+                start_time,
+                end_time,
+                is_active
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                doctor_id,
+                shift["day_of_week"],
+                shift["start_time"],
+                shift["end_time"],
+                shift["is_active"],
+            ),
+        )
+        shift_id = cursor.lastrowid
+        cursor.executemany(
+            """
+            INSERT INTO doctor_schedule_shift_consultation_type (
+                schedule_shift_id,
+                consultation_type_id,
+                sort_order
+            )
+            VALUES (%s, %s, %s)
+            """,
+            [
+                (shift_id, type_id, sort_order)
+                for sort_order, type_id in enumerate(
+                    shift["consultation_type_ids"]
+                )
+            ],
+        )
+    connection.commit()
+    return shift_id, None
+
+
+def update_dynamic_shift(connection, doctor_id, shift_id, shift):
+    with connection.cursor() as cursor:
+        lock_doctor(cursor, doctor_id)
+        current = get_dynamic_shift(
+            cursor,
+            doctor_id,
+            shift_id,
+            for_update=True,
+        )
+        impact = get_shift_impact(
+            cursor,
+            doctor_id,
+            shift_id,
+            current["scheduleVersion"],
+        )
+        if impact:
+            connection.rollback()
+            return response(
+                409,
+                {
+                    "code": "SHIFT_IMPACT_REQUIRES_CONFIRMATION",
+                    "message": (
+                        "Cancel the affected slots after doctor "
+                        "confirmation before applying this schedule change."
+                    ),
+                    "affectedSlots": impact,
+                },
+            )
+
+        validate_shift_types(
+            cursor,
+            doctor_id,
+            shift["consultation_type_ids"],
+        )
+        if shift["is_active"]:
+            validate_shift_overlap(
+                cursor,
+                doctor_id,
+                shift,
+                exclude_shift_id=shift_id,
+            )
+
+        cursor.execute(
+            """
+            UPDATE doctor_schedule_shift
+            SET day_of_week = %s,
+                start_time = %s,
+                end_time = %s,
+                is_active = %s,
+                schedule_version = schedule_version + 1
+            WHERE schedule_shift_id = %s
+              AND doctor_id = %s
+            """,
+            (
+                shift["day_of_week"],
+                shift["start_time"],
+                shift["end_time"],
+                shift["is_active"],
+                shift_id,
+                doctor_id,
+            ),
+        )
+        cursor.execute(
+            """
+            DELETE FROM doctor_schedule_shift_consultation_type
+            WHERE schedule_shift_id = %s
+            """,
+            (shift_id,),
+        )
+        cursor.executemany(
+            """
+            INSERT INTO doctor_schedule_shift_consultation_type (
+                schedule_shift_id,
+                consultation_type_id,
+                sort_order
+            )
+            VALUES (%s, %s, %s)
+            """,
+            [
+                (shift_id, type_id, sort_order)
+                for sort_order, type_id in enumerate(
+                    shift["consultation_type_ids"]
+                )
+            ],
+        )
+    connection.commit()
+    return None
+
+
+def delete_dynamic_shift(connection, doctor_id, shift_id):
+    with connection.cursor() as cursor:
+        lock_doctor(cursor, doctor_id)
+        current = get_dynamic_shift(
+            cursor,
+            doctor_id,
+            shift_id,
+            for_update=True,
+        )
+        impact = get_shift_impact(
+            cursor,
+            doctor_id,
+            shift_id,
+            current["scheduleVersion"],
+        )
+        if impact:
+            connection.rollback()
+            return response(
+                409,
+                {
+                    "code": "SHIFT_IMPACT_REQUIRES_CONFIRMATION",
+                    "message": (
+                        "Cancel the affected slots after doctor "
+                        "confirmation before removing this shift."
+                    ),
+                    "affectedSlots": impact,
+                },
+            )
+        cursor.execute(
+            """
+            UPDATE doctor_schedule_shift
+            SET is_active = FALSE,
+                is_deleted = TRUE,
+                schedule_version = schedule_version + 1
+            WHERE schedule_shift_id = %s
+              AND doctor_id = %s
+            """,
+            (shift_id, doctor_id),
+        )
+    connection.commit()
+    return None
+
+
+def handle_dynamic_shift_request(event, request_id):
+    method = get_http_method(event)
+    resource = event.get("resource")
+    doctor_id = None
+    connection = None
+
+    try:
+        doctor_id = get_doctor_id(event)
+        if method not in ("GET", "POST", "PATCH", "DELETE"):
+            return response(405, {"message": "Method not allowed"})
+
+        connection = get_db_connection()
+        path_parameters = event.get("pathParameters") or {}
+
+        if resource == "/doctors/me/shifts/preview" and method == "POST":
+            body = json.loads(event.get("body") or "{}")
+            if not isinstance(body, dict):
+                raise InvalidRequestError("Request body must be a JSON object")
+            action = body.get("action")
+            if action not in ("create", "update", "delete"):
+                raise InvalidRequestError(
+                    "action must be create, update, or delete"
+                )
+
+            if action == "create":
+                shift = validate_dynamic_shift_body(event)
+                with connection.cursor() as cursor:
+                    lock_doctor(cursor, doctor_id)
+                    validate_shift_types(
+                        cursor,
+                        doctor_id,
+                        shift["consultation_type_ids"],
+                    )
+                    if shift["is_active"]:
+                        validate_shift_overlap(cursor, doctor_id, shift)
+                    cursor.execute(
+                        """
+                        SELECT COUNT(*) AS n
+                        FROM doctor_schedule_shift
+                        WHERE doctor_id = %s
+                        """,
+                        (doctor_id,),
+                    )
+                    has_dynamic_rules = cursor.fetchone()["n"] > 0
+                    affected_slots = (
+                        []
+                        if has_dynamic_rules
+                        else get_legacy_slot_impact(cursor, doctor_id)
+                    )
+            else:
+                try:
+                    shift_id = int(body.get("shiftId"))
+                except (TypeError, ValueError) as exc:
+                    raise InvalidRequestError(
+                        "shiftId must be a positive integer"
+                    ) from exc
+                if shift_id <= 0:
+                    raise InvalidRequestError(
+                        "shiftId must be a positive integer"
+                    )
+                with connection.cursor() as cursor:
+                    current = get_dynamic_shift(
+                        cursor,
+                        doctor_id,
+                        shift_id,
+                    )
+                    if action == "update":
+                        shift = validate_dynamic_shift_body(event)
+                        validate_shift_types(
+                            cursor,
+                            doctor_id,
+                            shift["consultation_type_ids"],
+                        )
+                        if shift["is_active"]:
+                            validate_shift_overlap(
+                                cursor,
+                                doctor_id,
+                                shift,
+                                exclude_shift_id=shift_id,
+                            )
+                    affected_slots = get_shift_impact(
+                        cursor,
+                        doctor_id,
+                        shift_id,
+                        current["scheduleVersion"],
+                    )
+
+            return response(
+                200,
+                {
+                    "action": action,
+                    "affectedSlots": affected_slots,
+                    "appointments": sum(
+                        len(slot["appointments"]) for slot in affected_slots
+                    ),
+                    "holds": sum(int(slot["held_count"]) for slot in affected_slots),
+                },
+            )
+
+        if resource == "/doctors/me/shifts" and method == "GET":
+            query = event.get("queryStringParameters") or {}
+            if "from" in query and "to" in query:
+                start_date = parse_iso_date(query["from"], "from")
+                end_date = parse_iso_date(query["to"], "to")
+                if end_date < start_date:
+                    raise InvalidRequestError("to must be on or after from")
+                if (end_date - start_date).days > 89:
+                    raise InvalidRequestError(
+                        "Date range cannot exceed 90 days"
+                    )
+            else:
+                start_date = date.today()
+                end_date = start_date + timedelta(days=29)
+
+            with connection.cursor() as cursor:
+                rules, occurrences = get_dynamic_shift_occurrences(
+                    cursor,
+                    doctor_id,
+                    start_date,
+                    end_date,
+                )
+            return response(
+                200,
+                {
+                    "from": start_date.isoformat(),
+                    "to": end_date.isoformat(),
+                    "rules": rules,
+                    "shifts": occurrences,
+                },
+            )
+
+        if resource == "/doctors/me/shifts" and method == "POST":
+            shift = validate_dynamic_shift_body(event)
+            shift_id, conflict = save_dynamic_shift(
+                connection,
+                doctor_id,
+                shift,
+            )
+            if conflict:
+                connection.rollback()
+                return conflict
+            try:
+                invoke_slot_materializer(doctor_id)
+            except (BotoCoreError, ClientError, RuntimeError):
+                logger.exception(
+                    "Shift created but materialization could not be queued: "
+                    "request_id=%s doctor_id=%s",
+                    request_id,
+                    doctor_id,
+                )
+                return response(
+                    503,
+                    {
+                        "code": "SLOT_MATERIALIZATION_QUEUE_FAILED",
+                        "message": "Shift saved, but slot generation could not be queued.",
+                        "shiftId": shift_id,
+                        "shiftSaved": True,
+                    },
+                )
+            return response(
+                201,
+                {"message": "Shift created", "scheduleShiftId": shift_id},
+            )
+
+        if resource == "/doctors/me/shifts/{shiftId}":
+            shift_id = parse_shift_id(event)
+            if method == "GET":
+                with connection.cursor() as cursor:
+                    shift = get_dynamic_shift(cursor, doctor_id, shift_id)
+                    shift["affectedSlots"] = get_shift_impact(
+                        cursor,
+                        doctor_id,
+                        shift_id,
+                        shift["scheduleVersion"],
+                    )
+                return response(200, {"shift": shift})
+
+            if method == "PATCH":
+                shift = validate_dynamic_shift_body(event)
+                conflict = update_dynamic_shift(
+                    connection,
+                    doctor_id,
+                    shift_id,
+                    shift,
+                )
+                if conflict:
+                    return conflict
+                try:
+                    invoke_slot_materializer(doctor_id)
+                except (BotoCoreError, ClientError, RuntimeError):
+                    logger.exception(
+                        "Shift updated but materialization could not be queued: "
+                        "request_id=%s doctor_id=%s shift_id=%s",
+                        request_id,
+                        doctor_id,
+                        shift_id,
+                    )
+                    return response(
+                        503,
+                        {
+                            "code": "SLOT_MATERIALIZATION_QUEUE_FAILED",
+                            "message": "Shift updated, but slot generation could not be queued.",
+                            "shiftSaved": True,
+                        },
+                    )
+                return response(200, {"message": "Shift updated"})
+
+            if method == "DELETE":
+                conflict = delete_dynamic_shift(
+                    connection,
+                    doctor_id,
+                    shift_id,
+                )
+                if conflict:
+                    return conflict
+                try:
+                    invoke_slot_materializer(doctor_id)
+                except (BotoCoreError, ClientError, RuntimeError):
+                    logger.exception(
+                        "Shift removed but materialization could not be queued: "
+                        "request_id=%s doctor_id=%s shift_id=%s",
+                        request_id,
+                        doctor_id,
+                        shift_id,
+                    )
+                    return response(
+                        503,
+                        {
+                            "code": "SLOT_MATERIALIZATION_QUEUE_FAILED",
+                            "message": "Shift removed, but slot generation could not be queued.",
+                            "shiftSaved": True,
+                        },
+                    )
+                return response(200, {"message": "Shift removed"})
+
+        if resource == "/doctors/me/shifts" and method == "DELETE":
+            return response(
+                405,
+                {"message": "Remove or deactivate a specific shift instead."},
+            )
+
+        return response(404, {"message": "Route not found"})
+
+    except PermissionError as exc:
+        return response(403, {"message": str(exc)})
+    except InvalidRequestError as exc:
+        if connection:
+            connection.rollback()
+        return response(400, {"message": str(exc)})
+    except LookupError as exc:
+        if connection:
+            connection.rollback()
+        return response(404, {"message": str(exc)})
+    except pymysql.err.IntegrityError as exc:
+        if connection:
+            connection.rollback()
+        if exc.args and exc.args[0] == 1062:
+            return response(409, {"message": "Duplicate shift configuration"})
+        logger.exception(
+            "Dynamic shift constraint error: request_id=%s",
+            request_id,
+        )
+        return response(409, {"message": "Shift data conflicts with database constraints"})
+    except (pymysql.MySQLError, BotoCoreError, ClientError):
+        if connection:
+            connection.rollback()
+        logger.exception(
+            "Dynamic shift request failed: request_id=%s",
+            request_id,
+        )
+        return response(500, {"message": "Unable to process the shift request"})
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        if connection:
+            connection.rollback()
+        return response(400, {"message": str(exc)})
+    except Exception:
+        if connection:
+            connection.rollback()
+        logger.exception(
+            "Unexpected dynamic shift error: request_id=%s",
+            request_id,
+        )
+        return response(500, {"message": "An unexpected error occurred"})
+    finally:
+        if connection:
+            connection.close()
+
+
 def lambda_handler(event, context):
     request_id = getattr(context, "aws_request_id", "unknown")
+    resource = event.get("resource")
+    if resource in {
+        "/doctors/me/shifts",
+        "/doctors/me/shifts/{shiftId}",
+        "/doctors/me/shifts/preview",
+    }:
+        return handle_dynamic_shift_request(event, request_id)
+
     connection = None
     doctor_id = None
 

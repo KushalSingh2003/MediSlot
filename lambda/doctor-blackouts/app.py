@@ -611,7 +611,112 @@ def publish_blackout_notification(
         return {"status": "FAILED"}
 
 
-def create_blackout(doctor_id, blackout_date, request_id):
+def preview_blackout(doctor_id, blackout_date, request_id):
+    connection = None
+    try:
+        connection = get_db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id
+                FROM blackout
+                WHERE doctor_id = %s
+                  AND blackout_date = %s
+                """,
+                (doctor_id, blackout_date),
+            )
+            if cursor.fetchone():
+                return response(409, {
+                    "code": "BLACKOUT_ALREADY_EXISTS",
+                    "message": "This date is already marked unavailable.",
+                })
+
+            cursor.execute(
+                """
+                SELECT
+                    slot_id,
+                    slot_date,
+                    start_time,
+                    end_time,
+                    status,
+                    held_count
+                FROM appointment_slot
+                WHERE doctor_id = %s
+                  AND slot_date = %s
+                ORDER BY start_time, slot_id
+                """,
+                (doctor_id, blackout_date),
+            )
+            slots = cursor.fetchall()
+            slot_ids = [row["slot_id"] for row in slots]
+            appointments = []
+            if slot_ids:
+                placeholders = ", ".join(["%s"] * len(slot_ids))
+                cursor.execute(
+                    f"""
+                    SELECT
+                        a.appointment_id,
+                        a.patient_id,
+                        p.name AS patient_name,
+                        a.slot_id,
+                        s.start_time,
+                        s.end_time
+                    FROM appointments a
+                    INNER JOIN appointment_slot s
+                        ON s.slot_id = a.slot_id
+                    INNER JOIN patients p
+                        ON p.patient_id = a.patient_id
+                    WHERE a.slot_id IN ({placeholders})
+                      AND a.status = 'BOOKED'
+                    ORDER BY s.start_time, a.appointment_id
+                    """,
+                    tuple(slot_ids),
+                )
+                appointments = cursor.fetchall()
+
+        return response(200, {
+            "success": True,
+            "preview": True,
+            "blackoutDate": blackout_date,
+            "slots": [
+                {
+                    "slotId": row["slot_id"],
+                    "date": row["slot_date"],
+                    "startTime": row["start_time"],
+                    "endTime": row["end_time"],
+                    "heldCount": row["held_count"],
+                }
+                for row in slots
+            ],
+            "slotIds": slot_ids,
+            "appointments": [
+                {
+                    "appointmentId": row["appointment_id"],
+                    "patientId": row["patient_id"],
+                    "patientName": row["patient_name"],
+                    "slotId": row["slot_id"],
+                    "startTime": row["start_time"],
+                    "endTime": row["end_time"],
+                }
+                for row in appointments
+            ],
+            "appointmentIds": [
+                row["appointment_id"] for row in appointments
+            ],
+            "holds": sum(int(row["held_count"]) for row in slots),
+        })
+    finally:
+        if connection:
+            connection.close()
+
+
+def create_blackout(
+    doctor_id,
+    blackout_date,
+    request_id,
+    expected_slot_ids=None,
+    expected_appointment_ids=None,
+):
     connection = None
     transaction_committed = False
 
@@ -713,6 +818,20 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 request_id
             )
 
+            if (
+                expected_slot_ids is not None
+                and not slot_ids
+                and (expected_slot_ids or expected_appointment_ids)
+            ):
+                connection.rollback()
+                return response(409, {
+                    "code": "BLACKOUT_IMPACT_CHANGED",
+                    "message": (
+                        "Slots or appointments changed after the preview. "
+                        "Review the updated impact."
+                    ),
+                })
+
             cancelled_count = 0
             cancelled_appointment_ids = []
             booked_appointments = []
@@ -759,6 +878,26 @@ def create_blackout(doctor_id, blackout_date, request_id):
                 )
 
                 booked_appointments = cursor.fetchall()
+
+                if expected_slot_ids is not None:
+                    actual_slot_ids = sorted(int(slot_id) for slot_id in slot_ids)
+                    actual_appointment_ids = sorted(
+                        int(row["appointment_id"])
+                        for row in booked_appointments
+                    )
+                    if (
+                        actual_slot_ids != sorted(expected_slot_ids)
+                        or actual_appointment_ids
+                        != sorted(expected_appointment_ids or [])
+                    ):
+                        connection.rollback()
+                        return response(409, {
+                            "code": "BLACKOUT_IMPACT_CHANGED",
+                            "message": (
+                                "Slots or appointments changed after the "
+                                "preview. Review the updated impact."
+                            ),
+                        })
 
                 cancelled_appointment_ids = [
                     row["appointment_id"]
@@ -1278,10 +1417,48 @@ def lambda_handler(event, context):
                 request_id
             )
 
+            if body.get("preview") is True:
+                return preview_blackout(
+                    doctor_id,
+                    blackout_date,
+                    request_id,
+                )
+
+            if body.get("confirmed") is not True:
+                return response(400, {
+                    "message": "Explicit confirmation is required to add a blackout.",
+                })
+
+            raw_slot_ids = body.get("expectedSlotIds")
+            raw_appointment_ids = body.get("expectedAppointmentIds")
+            if not isinstance(raw_slot_ids, list) or not isinstance(
+                raw_appointment_ids, list
+            ):
+                return response(400, {
+                    "message": (
+                        "expectedSlotIds and expectedAppointmentIds must be arrays."
+                    ),
+                })
+            try:
+                expected_slot_ids = [int(value) for value in raw_slot_ids]
+                expected_appointment_ids = [
+                    int(value) for value in raw_appointment_ids
+                ]
+            except (TypeError, ValueError):
+                return response(400, {
+                    "message": "Expected slot and appointment IDs must be integers.",
+                })
+            if any(value <= 0 for value in expected_slot_ids + expected_appointment_ids):
+                return response(400, {
+                    "message": "Expected IDs must be positive integers.",
+                })
+
             return create_blackout(
                 doctor_id,
                 blackout_date,
-                request_id
+                request_id,
+                expected_slot_ids,
+                expected_appointment_ids,
             )
 
         # -------------------------------------------------

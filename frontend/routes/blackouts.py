@@ -215,6 +215,7 @@
 
 from functools import wraps
 
+import json
 import requests
 from flask import (
     Blueprint,
@@ -309,15 +310,110 @@ def add_blackout():
         return redirect(url_for("blackouts.index"))
 
     try:
+        confirmed = request.form.get("confirmed") == "true"
+        preview_response = APIClient.request(
+            "POST",
+            "/doctors/me/blackouts",
+            json={
+                "blackoutDate": blackout_date,
+                "preview": True,
+            },
+        )
+        preview = preview_response.json()
+        if (
+            preview_response.status_code != 200
+            or not isinstance(preview, dict)
+            or not preview.get("success")
+        ):
+            flash(
+                (
+                    preview.get("message", "Unable to preview this blackout.")
+                    if isinstance(preview, dict)
+                    else "The API returned an invalid response."
+                ),
+                "danger",
+            )
+            return redirect(url_for("blackouts.index"))
+
+        if confirmed:
+            try:
+                submitted_slot_ids = json.loads(
+                    request.form.get("expectedSlotIds", "[]")
+                )
+                submitted_appointment_ids = json.loads(
+                    request.form.get("expectedAppointmentIds", "[]")
+                )
+            except json.JSONDecodeError:
+                submitted_slot_ids = None
+                submitted_appointment_ids = None
+
+            if (
+                submitted_slot_ids != preview.get("slotIds")
+                or submitted_appointment_ids != preview.get("appointmentIds")
+            ):
+                flash(
+                    "Slots or appointments changed after the preview. Review the updated impact.",
+                    "warning",
+                )
+                confirmed = False
+
+        if not confirmed:
+            return render_template(
+                "blackout_confirm.html",
+                preview=preview,
+                confirm_url=url_for("blackouts.add_blackout"),
+            )
+
         response = APIClient.request(
             "POST",
             "/doctors/me/blackouts",
             json={
-                "blackoutDate": blackout_date
-            }
+                "blackoutDate": blackout_date,
+                "confirmed": True,
+                "expectedSlotIds": preview.get("slotIds", []),
+                "expectedAppointmentIds": preview.get(
+                    "appointmentIds",
+                    [],
+                ),
+            },
         )
 
         data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("The API returned an invalid response.")
+
+        if (
+            response.status_code == 409
+            and data.get("code") == "BLACKOUT_IMPACT_CHANGED"
+        ):
+            refreshed = APIClient.request(
+                "POST",
+                "/doctors/me/blackouts",
+                json={
+                    "blackoutDate": blackout_date,
+                    "preview": True,
+                },
+            )
+            if refreshed.status_code == 200:
+                refreshed_preview = refreshed.json()
+                if (
+                    not isinstance(refreshed_preview, dict)
+                    or not refreshed_preview.get("success")
+                ):
+                    flash(
+                        "Unable to refresh the blackout impact.",
+                        "danger",
+                    )
+                    return redirect(url_for("blackouts.index"))
+                flash(
+                    "The blackout impact changed. Review it before confirming again.",
+                    "warning",
+                )
+                return render_template(
+                    "blackout_confirm.html",
+                    preview=refreshed_preview,
+                    confirm_url=url_for("blackouts.add_blackout"),
+                )
 
         if response.status_code == 201 and data.get("success"):
 

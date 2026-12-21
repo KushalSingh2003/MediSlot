@@ -930,12 +930,12 @@ body {
         const pts = (s.patients || []).map(p =>
             '<div class="patient">' + esc(p.name || p.fullName || 'Patient') +
             ((p.email || p.phone) ? '<small>' + esc([p.email, p.phone].filter(Boolean).join(' — ')) + '</small>' : '') + '</div>').join('');
-        const action = cancelled
-            ? '<span class="cancelled-label"><i class="bi bi-check-circle"></i> Cancelled</span>'
-            : '<form method="POST" action="' + esc(cancelUrl(s.slotId)) + '" ' +
-              'onsubmit="return confirm(\'Are you sure you want to cancel this slot? Associated appointments may also be cancelled and refunds may be initiated.\');">' +
-              '<input type="hidden" name="date" value="' + esc(SELECTED) + '">' +
-              '<button type="submit" class="cancel-slot-btn"><i class="bi bi-x-circle"></i> Cancel</button></form>';
+        const action = '<form method="POST" action="' + esc(cancelUrl(s.slotId)) + '">' +
+            '<input type="hidden" name="date" value="' + esc(SELECTED) + '">' +
+            '<button type="submit" class="cancel-slot-btn"><i class="bi ' +
+            (cancelled ? 'bi-arrow-repeat' : 'bi-x-circle') + '"></i> ' +
+            (cancelled ? 'Review / retry cleanup' : 'Cancel slot') +
+            '</button></form>';
         return '<div class="srow"><div class="srow-top"><b>' + fmt(e.start) + ' – ' + fmt(e.end) + '</b>' +
             '<span class="status ' + cls + '">' + esc(e.status.replace(/_/g, ' ')) + '</span>' +
             '<span class="chip">' + esc(s.bookedCount != null ? s.bookedCount : 0) + '/' + esc(s.capacity != null ? s.capacity : 0) + ' booked</span>' +

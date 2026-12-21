@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>My Shifts | MediSlot</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+          rel="stylesheet">
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        body { background: #f5f2eb; color: #1e1e1c; }
+        .schedule-wrap { max-width: 1180px; }
+        .schedule-card { border: 0; border-radius: 1rem; box-shadow: 0 12px 35px #1e1e1c12; }
+        .shift-card { border: 1px solid #e1dacd; border-radius: .85rem; background: #fff; }
+        .type-list { display: flex; flex-wrap: wrap; gap: .6rem 1rem; }
+        .type-list .form-check { min-width: 190px; }
+        .muted-label { color: #6b6455; font-size: .9rem; }
+        .danger-box { background: #fff0ef; border-left: 4px solid #c62828; }
+    </style>
+</head>
+<body>
+<main class="container schedule-wrap py-4 py-lg-5">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <div class="alert alert-{{ 'danger' if category == 'error' else category }}"
+                     role="alert">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <header class="mb-4">
+        <p class="text-uppercase fw-bold text-primary small mb-2">Doctor availability</p>
+        <h1 class="display-6 fw-bold">My shifts</h1>
+        <p class="text-secondary mb-0">
+            Set recurring working times and choose which consultation types are
+            available in each shift.
+        </p>
+    </header>
+
+    {% if not consultation_types %}
+        <div class="alert alert-warning">
+            Add and activate at least one consultation type before creating shifts.
+            <a href="{{ url_for('consultation_types.consultation_types') }}">Manage consultation types</a>
+        </div>
+    {% endif %}
+
+    <section class="card schedule-card mb-4">
+        <div class="card-body p-4">
+            <h2 class="h4 mb-1">Add a shift</h2>
+            <p class="muted-label mb-4">Shifts recur on the selected weekday.</p>
+            <form method="post" action="{{ url_for('doctor_shifts.save_shift') }}">
+                <input type="hidden" name="action" value="create">
+                <div class="row g-3">
+                    <div class="col-md-3">
+                        <label class="form-label" for="newDay">Day</label>
+                        <select class="form-select" id="newDay" name="dayOfWeek" required>
+                            {% for day, name in day_names.items() %}
+                                <option value="{{ day }}">{{ name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="newStart">Start time</label>
+                        <input class="form-control" id="newStart" name="startTime"
+                               type="time" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="newEnd">End time</label>
+                        <input class="form-control" id="newEnd" name="endTime"
+                               type="time" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="newActive">Schedule status</label>
+                        <select class="form-select" id="newActive" name="isActive">
+                            <option value="true" selected>Active</option>
+                            <option value="false">Inactive</option>
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <span class="form-label d-block">Consultation types</span>
+                        <div class="type-list">
+                            {% for consultation_type in consultation_types %}
+                                <label class="form-check">
+                                    <input class="form-check-input" type="checkbox"
+                                           name="consultationTypeIds"
+                                           value="{{ consultation_type.consultationTypeId }}">
+                                    <span class="form-check-label">
+                                        {{ consultation_type.name }}
+                                        <small class="text-secondary">
+                                            ({{ consultation_type.durationMin }} min)
+                                        </small>
+                                    </span>
+                                </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <button class="btn btn-primary" type="submit"
+                                {% if not consultation_types %}disabled{% endif %}>
+                            Add shift
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </section>
+
+    <section class="card schedule-card mb-4">
+        <div class="card-body p-4">
+            <h2 class="h4 mb-3">Recurring shifts</h2>
+            {% if rules %}
+                <div class="d-grid gap-3">
+                    {% for rule in rules %}
+                        <article class="shift-card p-3 p-lg-4">
+                            <form method="post"
+                                  action="{{ url_for('doctor_shifts.save_shift') }}">
+                                <input type="hidden" name="action" value="update">
+                                <input type="hidden" name="shiftId"
+                                       value="{{ rule.scheduleShiftId }}">
+                                <div class="row g-3 align-items-end">
+                                    <div class="col-md-3">
+                                        <label class="form-label">Day</label>
+                                        <select class="form-select" name="dayOfWeek" required>
+                                            {% for day, name in day_names.items() %}
+                                                <option value="{{ day }}"
+                                                    {% if rule.dayOfWeek == day %}selected{% endif %}>
+                                                    {{ name }}
+                                                </option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">Start time</label>
+                                        <input class="form-control" name="startTime"
+                                               type="time" value="{{ rule.startTime[:5] }}"
+                                               required>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">End time</label>
+                                        <input class="form-control" name="endTime"
+                                               type="time" value="{{ rule.endTime[:5] }}"
+                                               required>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">Status</label>
+                                        <select class="form-select" name="isActive">
+                                            <option value="true"
+                                                {% if rule.isActive %}selected{% endif %}>
+                                                Active
+                                            </option>
+                                            <option value="false"
+                                                {% if not rule.isActive %}selected{% endif %}>
+                                                Inactive
+                                            </option>
+                                        </select>
+                                    </div>
+                                    <div class="col-12">
+                                        <span class="form-label d-block">
+                                            Consultation types
+                                        </span>
+                                        {% set selected_type_ids = rule.consultationTypes|map(attribute='id')|list %}
+                                        <div class="type-list">
+                                            {% for consultation_type in consultation_types %}
+                                                <label class="form-check">
+                                                    <input class="form-check-input"
+                                                           type="checkbox"
+                                                           name="consultationTypeIds"
+                                                           value="{{ consultation_type.consultationTypeId }}"
+                                                           {% if consultation_type.consultationTypeId in selected_type_ids %}checked{% endif %}>
+                                                    <span class="form-check-label">
+                                                        {{ consultation_type.name }}
+                                                        <small class="text-secondary">
+                                                            ({{ consultation_type.durationMin }} min)
+                                                        </small>
+                                                    </span>
+                                                </label>
+                                            {% endfor %}
+                                        </div>
+                                    </div>
+                                    <div class="col-12 d-flex flex-wrap gap-2">
+                                        <button class="btn btn-primary" type="submit"
+                                                {% if not consultation_types %}disabled{% endif %}>
+                                            Save changes
+                                        </button>
+                                        <button class="btn btn-outline-danger" type="submit"
+                                                name="delete_shift" value="true"
+                                                formnovalidate>
+                                            Remove shift
+                                        </button>
+                                    </div>
+                                </div>
+                            </form>
+                        </article>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="text-secondary mb-0">
+                    No dynamic shifts are configured yet.
+                </p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="card schedule-card">
+        <div class="card-body p-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+                <div>
+                    <h2 class="h4 mb-1">Upcoming generated schedule</h2>
+                    <p class="muted-label mb-0">{{ start_date }} through {{ end_date }}</p>
+                </div>
+                <a class="btn btn-outline-primary" href="{{ url_for('schedule.index') }}">
+                    View individual slots
+                </a>
+            </div>
+            {% if occurrences %}
+                <div class="table-responsive">
+                    <table class="table align-middle mb-0">
+                        <thead>
+                            <tr><th>Date</th><th>Shift</th><th>Consultation types</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for occurrence in occurrences %}
+                                <tr>
+                                    <td>{{ occurrence.date }} ({{ occurrence.day }})</td>
+                                    <td>{{ occurrence.start_time }} – {{ occurrence.end_time }}</td>
+                                    <td>
+                                        {% for item in occurrence.consultation_types %}
+                                            <span class="badge text-bg-light">{{ item.name }}</span>
+                                        {% endfor %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p class="text-secondary mb-0">No active shift occurrences in this period.</p>
+            {% endif %}
+        </div>
+    </section>
+</main>
+</body>
+</html>

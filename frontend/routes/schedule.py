@@ -1,6 +1,7 @@
 
 from datetime import date, datetime
 from functools import wraps
+import json
 # just a comment to avoid flake8 error for unused import
 import requests
 
@@ -103,12 +104,109 @@ def cancel_slot(slot_id):
     ) or date.today().isoformat()
 
     try:
+        preview_response = APIClient.request(
+            "GET",
+            f"/doctors/me/slots/{slot_id}",
+        )
+        if preview_response.status_code != 200:
+            flash(
+                "Unable to preview the slot cancellation.",
+                "danger",
+            )
+            return redirect(url_for("schedule.index", date=selected_date))
+
+        preview = preview_response.json()
+        if not isinstance(preview, dict) or not preview.get("success"):
+            flash(
+                "The slot cancellation preview returned an unexpected response.",
+                "danger",
+            )
+            return redirect(url_for("schedule.index", date=selected_date))
+
+        current_appointment_ids = preview.get("appointmentIds", [])
+        current_active_holds = (preview.get("holds") or {}).get("active")
+        if not isinstance(current_appointment_ids, list):
+            flash(
+                "The slot cancellation preview returned invalid appointment data.",
+                "danger",
+            )
+            return redirect(url_for("schedule.index", date=selected_date))
+
+        confirmed = request.form.get("confirmed") == "true"
+        if confirmed:
+            try:
+                submitted_ids = json.loads(
+                    request.form.get("expectedAppointmentIds", "[]")
+                )
+            except json.JSONDecodeError:
+                submitted_ids = None
+
+            if submitted_ids != current_appointment_ids:
+                flash(
+                    "Appointments changed after the preview. Review the updated impact before confirming.",
+                    "warning",
+                )
+                confirmed = False
+
+            try:
+                submitted_holds = int(
+                    request.form.get("expectedActiveHolds", "-1")
+                )
+            except ValueError:
+                submitted_holds = -1
+            if submitted_holds != current_active_holds:
+                flash(
+                    "Active holds changed after the preview. Review the updated impact before confirming.",
+                    "warning",
+                )
+                confirmed = False
+
+        if not confirmed:
+            return render_template(
+                "slot_cancel_confirm.html",
+                preview=preview,
+                selected_date=selected_date,
+                cancel_url=url_for(
+                    "schedule.cancel_slot",
+                    slot_id=slot_id,
+                ),
+            )
+
         response = APIClient.request(
             "DELETE",
-            f"/doctors/me/slots/{slot_id}"
+            f"/doctors/me/slots/{slot_id}",
+            json={
+                "confirmed": True,
+                "expectedAppointmentIds": current_appointment_ids,
+                "expectedActiveHolds": current_active_holds,
+            },
         )
 
         data = response.json()
+
+        if (
+            response.status_code == 409
+            and data.get("code") == "SLOT_IMPACT_CHANGED"
+        ):
+            flash(
+                "Appointments changed before the cancellation was applied. Review the updated impact.",
+                "warning",
+            )
+            refreshed = APIClient.request(
+                "GET",
+                f"/doctors/me/slots/{slot_id}",
+            )
+            if refreshed.status_code == 200:
+                return render_template(
+                    "slot_cancel_confirm.html",
+                    preview=refreshed.json(),
+                    selected_date=selected_date,
+                    cancel_url=url_for(
+                        "schedule.cancel_slot",
+                        slot_id=slot_id,
+                    ),
+                )
+            return redirect(url_for("schedule.index", date=selected_date))
 
         if response.status_code == 200 and data.get("success"):
 
