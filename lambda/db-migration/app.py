@@ -106,7 +106,7 @@ def upgrade_dynamic_schedule_schema(connection):
         cursor.execute(
             """
             SELECT
-                index_name,
+                index_name AS index_name,
                 GROUP_CONCAT(column_name ORDER BY seq_in_index) AS columns_in_index
             FROM information_schema.statistics
             WHERE table_schema = DATABASE()
