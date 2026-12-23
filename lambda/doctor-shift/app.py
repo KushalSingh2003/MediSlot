@@ -679,6 +679,11 @@ def get_shift_impact(cursor, doctor_id, shift_id, schedule_version=None):
             s.booked_count,
             s.held_count
         FROM appointment_slot s
+        INNER JOIN doctor_schedule_shift dynamic_shift
+            ON dynamic_shift.schedule_shift_id = s.schedule_shift_id
+           AND dynamic_shift.doctor_id = s.doctor_id
+           AND dynamic_shift.is_active = TRUE
+           AND dynamic_shift.is_deleted = FALSE
         WHERE s.doctor_id = %s
           AND s.schedule_shift_id = %s
           AND s.slot_date >= CURRENT_DATE
@@ -1028,6 +1033,18 @@ def update_dynamic_shift(connection, doctor_id, shift_id, shift):
                 exclude_shift_id=shift_id,
             )
 
+        reactivating_unchanged_shift = (
+            not current["isActive"]
+            and shift["is_active"]
+            and current["dayOfWeek"] == shift["day_of_week"]
+            and current["startTime"] == shift["start_time"].isoformat()
+            and current["endTime"] == shift["end_time"].isoformat()
+            and {
+                item["id"] for item in current["consultationTypes"]
+            } == set(shift["consultation_type_ids"])
+        )
+        new_schedule_version = int(current["scheduleVersion"]) + 1
+
         cursor.execute(
             """
             UPDATE doctor_schedule_shift
@@ -1035,7 +1052,7 @@ def update_dynamic_shift(connection, doctor_id, shift_id, shift):
                 start_time = %s,
                 end_time = %s,
                 is_active = %s,
-                schedule_version = schedule_version + 1
+                schedule_version = %s
             WHERE schedule_shift_id = %s
               AND doctor_id = %s
             """,
@@ -1044,6 +1061,7 @@ def update_dynamic_shift(connection, doctor_id, shift_id, shift):
                 shift["start_time"],
                 shift["end_time"],
                 shift["is_active"],
+                new_schedule_version,
                 shift_id,
                 doctor_id,
             ),
@@ -1071,6 +1089,64 @@ def update_dynamic_shift(connection, doctor_id, shift_id, shift):
                 )
             ],
         )
+        if reactivating_unchanged_shift:
+            cursor.execute(
+                """
+                UPDATE appointment_slot AS closed_slot
+                LEFT JOIN appointment_slot AS current_slot
+                    ON current_slot.doctor_id = closed_slot.doctor_id
+                   AND current_slot.slot_date = closed_slot.slot_date
+                   AND current_slot.start_time = closed_slot.start_time
+                   AND current_slot.end_time = closed_slot.end_time
+                   AND current_slot.schedule_shift_id =
+                       closed_slot.schedule_shift_id
+                   AND current_slot.schedule_version = %s
+                INNER JOIN doctor_consultation_type AS active_type
+                    ON active_type.doctor_id = closed_slot.doctor_id
+                   AND active_type.consultation_type_id =
+                       closed_slot.consultation_type_id
+                   AND active_type.active = TRUE
+                SET closed_slot.schedule_version = %s,
+                    closed_slot.status = 'AVAILABLE',
+                    closed_slot.capacity = active_type.capacity,
+                    closed_slot.booked_count = 0,
+                    closed_slot.held_count = 0,
+                    closed_slot.hold_expires_at = NULL,
+                    closed_slot.version = closed_slot.version + 1
+                WHERE closed_slot.doctor_id = %s
+                  AND closed_slot.schedule_shift_id = %s
+                  AND closed_slot.schedule_version = %s
+                  AND closed_slot.status = 'CLOSED'
+                  AND closed_slot.held_count = 0
+                  AND current_slot.slot_id IS NULL
+                  AND (
+                      closed_slot.slot_date > CURRENT_DATE
+                      OR (
+                          closed_slot.slot_date = CURRENT_DATE
+                          AND closed_slot.start_time >= CURRENT_TIME
+                      )
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM appointments a
+                      WHERE a.slot_id = closed_slot.slot_id
+                        AND a.status = 'BOOKED'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM appointment_slot_holds h
+                      WHERE h.slot_id = closed_slot.slot_id
+                        AND h.status = 'ACTIVE'
+                  )
+                """,
+                (
+                    new_schedule_version,
+                    new_schedule_version,
+                    doctor_id,
+                    shift_id,
+                    int(current["scheduleVersion"]) - 1,
+                ),
+            )
     connection.commit()
     return None
 

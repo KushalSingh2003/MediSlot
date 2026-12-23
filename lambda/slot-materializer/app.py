@@ -1154,6 +1154,15 @@ def delete_unbooked_slots(cursor, doctor_id, slot_date):
               FROM appointments a
               WHERE a.slot_id = s.slot_id
           )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM doctor_schedule_shift dynamic_shift
+              WHERE dynamic_shift.schedule_shift_id = s.schedule_shift_id
+                AND dynamic_shift.doctor_id = s.doctor_id
+                AND dynamic_shift.is_active = TRUE
+                AND dynamic_shift.is_deleted = FALSE
+                AND dynamic_shift.schedule_version = s.schedule_version
+          )
         """,
         (
             doctor_id,
