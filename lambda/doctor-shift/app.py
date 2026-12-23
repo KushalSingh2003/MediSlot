@@ -824,7 +824,7 @@ def get_dynamic_shift(cursor, doctor_id, shift_id, for_update=False):
     cursor.execute(
         """
         SELECT
-            c.consultation_type_id AS id,
+            c.id AS id,
             c.name,
             c.duration_min AS durationMinutes,
             dct.capacity
